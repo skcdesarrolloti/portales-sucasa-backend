@@ -47,9 +47,29 @@ class CiencuadrasClient
 
     public function consultProperties(array $propertyCodes, PortalCredential $cred): array
     {
+        $codes = array_values(array_unique(array_map('strval', $propertyCodes)));
+        $results = [];
+        // Con muchas consultas a la vez el portal deja respuestas vacías: van en grupos pequeños y con un reintento.
+        foreach ([1, 2] as $try) {
+            $pending = array_values(array_filter($codes, fn (string $code) => ! $this->answered($results[$code] ?? null)));
+            foreach (array_chunk($pending, 6) as $chunk) {
+                $results = array_replace($results, $this->consultChunk($chunk, $cred));
+            }
+        }
+
+        return $results;
+    }
+
+    protected function answered(?array $result): bool
+    {
+        return ($result['ok'] ?? false) && ! empty($result['data']['message']);
+    }
+
+    protected function consultChunk(array $codes, PortalCredential $cred): array
+    {
         $promises = [];
 
-        foreach (array_values(array_unique($propertyCodes)) as $propertyCode) {
+        foreach ($codes as $propertyCode) {
             $promises[$propertyCode] = $this->http->requestAsync(
                 'POST',
                 config('portals.ciencuadras.api_url').'/api/consult-property',

@@ -60,9 +60,19 @@ class ReadPortalCatalogTest extends TestCase
         $client = $this->createMock(CiencuadrasClient::class);
         $client->method('login')->willReturn(['ok' => true, 'data' => []]);
         $client->method('extractToken')->willReturn('t');
-        $client->method('consultAllProperties')->willReturnOnConsecutiveCalls(...array_map(
-            fn (array $codes) => $codes === ['FALLO'] ? ['ok' => false] : ['ok' => true, 'data' => ['message' => array_map(fn ($c) => ['propertyCode' => $c], $codes)]],
-            $inventories));
+        // Cada inventario: código => estado individual (o solo el código, si está activo).
+        $states = array_map(fn (array $rows) => collect($rows)->mapWithKeys(fn ($v, $k) => is_int($k) ? [$v => 'Activo'] : [$k => $v])->all(), $inventories);
+        $turn = -1;
+        $client->method('consultAllProperties')->willReturnCallback(function () use ($states, &$turn) {
+            $rows = $states[++$turn];
+
+            return isset($rows['FALLO']) ? ['ok' => false] : ['ok' => true, 'data' => ['message' => array_map(fn ($c) => ['propertyCode' => (string) $c], array_keys($rows))]];
+        });
+        $client->method('consultProperties')->willReturnCallback(function (array $codes) use ($states, &$turn) {
+            return collect($codes)->mapWithKeys(fn ($c) => [$c => ($states[$turn][$c] ?? '') === 'SIN RESPUESTA' ? ['ok' => true, 'data' => null] : ['ok' => true, 'data' => ['message' => isset($states[$turn][$c])
+                ? [['propertyCode' => $c, 'active' => $states[$turn][$c], 'transactionTypeId' => 3, 'sellingPrice' => '400000000', 'leasingFee' => '2000000', 'administrationValue' => '300000']]
+                : 'El inmueble no existe']]])->all();
+        });
         foreach (['insertProperty', 'updateProperty'] as $write) {
             $client->expects($this->never())->method($write);
         }
@@ -77,13 +87,14 @@ class ReadPortalCatalogTest extends TestCase
     public function test_repeating_a_reading_does_not_duplicate_and_records_removals_and_returns(): void
     {
         $this->integration('ciencuadras');
-        $this->ciencuadras(['22130-1', '22130-PP2', '22130-PP2'], ['22130-1', '22130-PP2', '22130-PP2'], ['22130-1'], ['22130-1', '22130-PP2']);
+        $this->ciencuadras(['22130-1', '22130-PP2'], ['22130-1', '22130-PP2'], ['22130-1', '22130-PP2' => 'Eliminado'], ['22130-1', '22130-PP2']);
 
         $this->artisan('portals:read-catalog')->assertSuccessful();
         $this->artisan('portals:read-catalog')->assertSuccessful();
         $this->assertSame(2, DB::table('portal_catalog_listings')->count());
         $this->assertSame(2, DB::table('portal_catalog_changes')->count());
-        $this->assertSame(2, (int) $this->listing('22130-PP2')->copies);
+        $this->assertSame(['both', 400000000, 2000000, 300000], [$this->listing('22130-PP2')->operation, (int) $this->listing('22130-PP2')->sale_price,
+            (int) $this->listing('22130-PP2')->rent_price, (int) $this->listing('22130-PP2')->admin_price]);
         $this->assertSame('2', $this->listing('22130-PP2')->code);
 
         $this->artisan('portals:read-catalog')->assertSuccessful();
@@ -106,6 +117,58 @@ class ReadPortalCatalogTest extends TestCase
         $this->artisan('portals:read-catalog')->assertFailed();
         $this->assertSame(30, DB::table('portal_catalog_listings')->where('active', 1)->count());
         $this->assertSame(['ok', 'error', 'error'], DB::table('portal_catalog_readings')->orderBy('id')->pluck('status')->all());
+    }
+
+    public function test_ciencuadras_counts_only_visible_listings_and_keeps_the_ones_it_could_not_check(): void
+    {
+        $integration = $this->integration('ciencuadras');
+        $many = array_map(fn ($i) => "22130-{$i}", range(100, 119));
+        $this->ciencuadras([...$many, '22130-1', '22130-P1' => 'Eliminado', '22130-P2' => 'Inactivo', '22130-3'],
+            [...$many, '22130-1', '22130-P1' => 'Eliminado', '22130-3' => 'SIN RESPUESTA']);
+
+        $this->artisan('portals:read-catalog')->assertSuccessful();
+        $this->assertSame(22, DB::table('portal_catalog_listings')->where('active', 1)->count());
+        $service = app(\App\Services\Portals\CiencuadrasActiveProperties::class);
+        $this->assertCount(22, $service->visibleSourceCodes());
+        $this->assertNotContains('2', $service->visibleSourceCodes()->all());
+
+        $this->artisan('portals:read-catalog')->assertSuccessful();
+        $this->assertSame(1, (int) $this->listing('22130-3')->active);
+        $this->assertSame('partial', DB::table('portal_catalog_readings')->latest('id')->value('status'));
+    }
+
+    public function test_reconcile_stops_saying_published_when_the_listing_is_not_visible(): void
+    {
+        config(['database.connections.wordpress' => config('database.connections.sqlite')]);
+        DB::purge('wordpress');
+        DB::connection('wordpress')->setPdo(DB::connection()->getPdo());
+        Schema::create('wp_jet_cct_inmuebles', function (Blueprint $t) {
+            $t->string('codigo'); $t->string('estado'); $t->string('cct_status')->default('publish');
+        });
+        foreach (['1', '2', '3'] as $code) {
+            DB::table('wp_jet_cct_inmuebles')->insert(['codigo' => $code, 'estado' => 'Publico']);
+        }
+        $integration = $this->integration('ciencuadras');
+        $this->register($integration, '1', '22130-P1');
+        $this->register($integration, '2', '22130-P2');
+        $this->register($integration, '3', '22130-P3');
+        $rows = ['22130-P1' => 'Eliminado', '22130-PP1', '22130-P2' => 'Eliminado', '22130-P3' => 'Eliminado'];
+        $this->ciencuadras($rows, $rows, ['22130-PP1', '22130-P2'], ['22130-PP1', '22130-P2']);
+        $this->travel(-2)->minutes();
+        $this->artisan('portals:read-catalog')->assertSuccessful();
+        $this->travelBack();
+        PropertySyncStatus::where('external_id', '22130-P3')->update(['last_attempt_at' => now()]);
+
+        $this->artisan('ciencuadras:reconcile-active')->assertSuccessful();
+        $state = fn (string $code) => PropertySyncStatus::whereHas('property', fn ($q) => $q->where('code', $code))->sole();
+        $this->assertSame(['synced', '22130-PP1'], [$state('1')->sync_status, $state('1')->external_id]);
+        $this->assertSame('error', $state('2')->sync_status);
+        $this->assertSame('synced', $state('3')->sync_status, 'enviado después de la lectura: todavía no se sabe');
+
+        $this->artisan('portals:read-catalog')->assertSuccessful();
+        $this->artisan('ciencuadras:reconcile-active')->assertSuccessful();
+        $this->assertSame('synced', $state('2')->sync_status);
+        $this->assertNull($state('2')->last_error);
     }
 
     public function test_proppit_uses_the_http_status_and_never_treats_a_server_error_as_a_removal(): void

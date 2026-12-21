@@ -121,7 +121,9 @@ class PortalCatalogAuditService
 
     protected function auditCiencuadras(Integration $integration, Collection $localCodes): array
     {
-        $inventory = $this->ciencuadras->inventory(fresh: true);
+        // La lectura diaria comprueba cada anuncio; el inventario del portal, en cambio, mezcla activos, inactivos y eliminados.
+        $visible = $this->ciencuadras->visibleReferences();
+        $inventory = $visible?->map(fn (string $code) => ['propertyCode' => $code]) ?? $this->ciencuadras->inventory(fresh: true);
         if ($inventory === null) {
             return $this->unavailableResult($integration, $localCodes, 'Ciencuadras no devolvió su inventario.');
         }
@@ -134,8 +136,11 @@ class PortalCatalogAuditService
             $localCodes,
             $remoteCodes,
             $this->registryCodes($integration, config('portals.ciencuadras.environment')),
-            'Inventario completo de la API',
-            "La API devuelve {$inventory->count()} registros para {$remoteCodes->count()} inmuebles distintos; {$duplicates} registros adicionales repiten inmueble. El listado no informa el estado activo individual."
+            $visible !== null ? 'Anuncios visibles, comprobados uno por uno' : 'Inventario de la API (incluye inactivos y eliminados)',
+            $visible !== null
+                ? "Según la última lectura diaria hay {$inventory->count()} anuncios visibles de {$remoteCodes->count()} inmuebles; {$duplicates} repiten inmueble."
+                : "La API devuelve {$inventory->count()} registros para {$remoteCodes->count()} inmuebles, pero incluye anuncios inactivos y eliminados que no se ven en la web. Ejecuta portals:read-catalog para contar solo los visibles.",
+            partial: $visible === null
         );
         $result['remote_rows'] = $inventory->count();
         $result['duplicate_rows'] = $duplicates;

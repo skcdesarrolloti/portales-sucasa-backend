@@ -158,9 +158,14 @@ class AutoSyncCiencuadras extends Command
                 $mapped = $mapper->fromCode($code, $status);
                 $property = $mapped['property'];
 
-                if ($action !== 'publish' && $sync?->external_id) {
-                    $prefix = preg_quote((string) config('portals.ciencuadras.property_code_prefix', '22130-'), '/');
-                    $mapped['payload']['propertyCode'] = preg_replace('/^'.$prefix.'/i', '', $sync->external_id);
+                if ($action !== 'publish') {
+                    // El portal cambia el código de los anuncios: se usa el que está visible ahora, no el guardado.
+                    $portalState = $activeProperties->inspectSourceCodes([$code], $credential)->get($code);
+                    $current = ($portalState['state'] ?? null) === 'active' ? $portalState['portal_code'] : $sync?->external_id;
+                    if ($current) {
+                        $prefix = preg_quote((string) config('portals.ciencuadras.property_code_prefix', '22130-'), '/');
+                        $mapped['payload']['propertyCode'] = preg_replace('/^'.$prefix.'/i', '', $current);
+                    }
                 }
 
                 if ($mapped['errors']) {
@@ -244,7 +249,11 @@ class AutoSyncCiencuadras extends Command
         $current = $sync?->sync_status;
 
         if (in_array($current, ['pending', 'syncing'], true)) {
-            return null;
+            // Un retiro sin confirmar no puede quedar esperando para siempre con el anuncio visible.
+            $stuckWithdrawal = ! $isPublic && data_get($sync->last_response, 'target_status') === 'I'
+                && $sync->last_attempt_at?->lte(now()->subHours(6));
+
+            return $stuckWithdrawal ? ['pause', 'I'] : null;
         }
 
         if ($isPublic) {

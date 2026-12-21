@@ -14,7 +14,7 @@ use RuntimeException;
  * Devuelve ['coverage', 'listings', 'missing', 'failed', 'quota']:
  *  - complete: el portal entregó todo su inventario; lo que no aparece ya no está.
  *  - partial: el listado no cuadra con lo que el portal dice tener; lo que no aparece no se da por retirado.
- *  - references: se consultó una por una cada referencia conocida; missing son las que el portal negó expresamente.
+ *  - references: se consultó una por una cada referencia; missing son las que el portal dio por inactivas o inexistentes.
  */
 class PortalCatalogReader
 {
@@ -38,19 +38,31 @@ class PortalCatalogReader
 
     protected function ciencuadras(): array
     {
-        $rows = $this->ciencuadras->inventory(fresh: true);
-        if ($rows === null) {
+        // El inventario incluye anuncios eliminados e inactivos: solo cuenta el estado individual de cada referencia.
+        $inventory = $this->ciencuadras->verifiedInventory();
+        if ($inventory === null) {
             throw new RuntimeException('Ciencuadras no devolvió su inventario.');
         }
+        $total = $inventory['visible']->count() + $inventory['hidden']->count() + $inventory['unknown']->count();
+        if ($inventory['unknown']->count() > $total * 0.1) {
+            throw new RuntimeException("Ciencuadras no respondió el estado de {$inventory['unknown']->count()} de {$total} anuncios.");
+        }
+        $listings = $inventory['visible']->map(function (array $row) {
+            $sale = $this->money($row['sellingPrice'] ?? null);
+            $rent = $this->money($row['leasingFee'] ?? null);
 
-        // El inventario repite la misma referencia cuando hay copias y no trae operación ni precio.
-        $listings = $rows->groupBy(fn (array $row) => trim((string) $row['propertyCode']))
-            ->map(fn (Collection $copies, $reference) => $this->listing((string) $reference, [
-                'code' => $this->ciencuadras->sourceCode((string) $reference),
-                'copies' => $copies->count(),
-            ]));
+            return $this->listing($row['propertyCode'], [
+                'code' => $this->ciencuadras->sourceCode($row['propertyCode']),
+                'operation' => [1 => 'sale', 2 => 'rent', 3 => 'both'][(int) ($row['transactionTypeId'] ?? 0)] ?? null,
+                'sale_price' => $sale,
+                'rent_price' => $rent,
+                'admin_price' => $row['administrationValue'] ?? null,
+            ]);
+        });
 
-        return $this->result('complete', $listings);
+        // Lo que salió del inventario tampoco se ve: se retira salvo las referencias que el portal no respondió.
+        return $this->result('references', $listings, $inventory['hidden']->all(), $inventory['unknown']->count())
+            + ['keep' => $inventory['unknown']->all()];
     }
 
     protected function fincaraiz(Integration $integration): array

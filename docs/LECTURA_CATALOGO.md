@@ -34,7 +34,9 @@ Las tablas deben quedar en la misma base que lee Reportes (`DB_DATABASE`, donde 
 
 - **Repetir la lectura no duplica anuncios.** Se identifican por portal, ambiente y referencia.
 - **Si una lectura falla, se conserva la última válida.** También se descarta si trae menos de la mitad de los anuncios que había (con 20 o más).
-- **Ciencuadras:** entrega todo el inventario. No informa operación ni precio, y repite la referencia cuando hay copias.
+- **Ciencuadras:** `consult-all-properties` **no es una lista de activos**: también trae anuncios inactivos y eliminados. Por eso se consulta el estado de cada uno (`consult-property`). Comprobado con las fichas públicas el 21 de diciembre de 2026: `Activo` se ve, `Inactivo` muestra «ya no está disponible» y `Eliminado` no existe. Tarda unos minutos. Si no responde el 10 % o más, la lectura se descarta.
+- **Códigos de Ciencuadras:** al actualizar enviando un código con `P`, el portal le agrega otra (`P123` pasa a `PP123`, con el mismo ID interno). El anuncio es el mismo, no una copia. El límite del portal es de 20 caracteres.
+- Con una lectura reciente (36 horas), `ciencuadras:reconcile-active` deja de marcar como publicados los que no se ven y los pasa a error, sin volver a publicarlos.
 - **Fincaraíz:** `GET /listing` no siempre trae todo lo que ocupa cupo. Si no cuadra con el cupo usado, la cobertura es `partial` y no se da ningún aviso por retirado.
 - **Proppit:** no ofrece un listado. Se consulta cada referencia registrada; solo un 404 o 410, o un estado inactivo, cuenta como retirado. Un error del servidor no.
 - **Mercado Libre:** todos los anuncios activos de la cuenta conectada, con su paquete.

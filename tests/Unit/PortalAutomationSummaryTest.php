@@ -13,7 +13,7 @@ class PortalAutomationSummaryTest extends TestCase
     public function test_it_counts_unique_published_properties_across_portals(): void
     {
         $service = Mockery::mock(CiencuadrasActiveProperties::class);
-        $service->shouldReceive('sourceCodes')->andReturn(collect(['100', '200']));
+        $service->shouldReceive('visibleSourceCodes')->andReturn(collect(['100', '200']));
         $controller = new PortalAutomationController($service);
         $items = collect([
             $this->item('ciencuadras', '100'),
@@ -33,7 +33,7 @@ class PortalAutomationSummaryTest extends TestCase
     public function test_it_uses_ciencuadras_inventory_when_that_portal_is_selected(): void
     {
         $service = Mockery::mock(CiencuadrasActiveProperties::class);
-        $service->shouldReceive('sourceCodes')->andReturn(collect(['100', '200']));
+        $service->shouldReceive('visibleSourceCodes')->andReturn(collect(['100', '200']));
         $controller = new PortalAutomationController($service);
 
         $summary = $this->summary($controller, collect([

@@ -187,7 +187,7 @@ class PortalAutomationController extends Controller
         $unconfirmed = 0;
 
         if ($portal === '' || $portal === 'all' || $portal === 'ciencuadras') {
-            $activeCodes = $this->ciencuadrasActiveProperties->sourceCodes();
+            $activeCodes = $this->ciencuadrasActiveProperties->visibleSourceCodes();
 
             if ($activeCodes !== null) {
                 $portalActive = $activeCodes->count();

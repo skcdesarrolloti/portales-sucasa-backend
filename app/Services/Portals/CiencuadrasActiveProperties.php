@@ -5,9 +5,22 @@ namespace App\Services\Portals;
 use App\Models\PortalCredential;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
+/**
+ * El inventario (consult-all-properties) NO es una lista de activos: también trae anuncios eliminados e inactivos.
+ * Lo que se ve en la web es el estado individual (consult-property): Activo se publica, Inactivo muestra «ya no está
+ * disponible» y Eliminado no existe. Comprobado contra las fichas públicas el 21 de diciembre de 2026.
+ */
 class CiencuadrasActiveProperties
 {
+    /** Horas durante las que vale la última lectura guardada por portals:read-catalog. */
+    public const READING_HOURS = 36;
+
+    /** Cobertura de una lectura hecha anuncio por anuncio (las anteriores contaban inactivos). */
+    public const VERIFIED_COVERAGE = 'references';
+
     public function __construct(protected CiencuadrasClient $client) {}
 
     public function codes(bool $fresh = false): ?Collection
@@ -49,32 +62,15 @@ class CiencuadrasActiveProperties
             ->filter()
             ->unique();
         $reportedActiveCodes = $this->reportedActiveCodes($credential);
-        $portalCodes = $sourceCodes
-            ->flatMap(fn (string $code) => [$prefix.$code, $prefix.'P'.$code, $prefix.'PP'.$code])
-            ->unique()
-            ->values();
-        $results = $this->client->consultProperties($portalCodes->all(), $credential);
+        $reportedBySource = ($reportedActiveCodes ?? collect())->groupBy(fn (string $code) => $this->sourceCode($code));
+        // Todas las variantes que el portal conoce (P, PP, PPP…), no solo las habituales.
+        $candidatesBySource = $sourceCodes->mapWithKeys(fn (string $code) => [$code => collect([
+            $prefix.$code, $prefix.'P'.$code, $prefix.'PP'.$code,
+        ])->merge($reportedBySource->get($code, []))->unique()->values()->all()]);
+        $results = $this->client->consultProperties($candidatesBySource->flatten()->unique()->values()->all(), $credential);
 
-        return $sourceCodes->mapWithKeys(function (string $sourceCode) use ($prefix, $results, $reportedActiveCodes) {
-            $candidates = [
-                $prefix.$sourceCode,
-                $prefix.'P'.$sourceCode,
-                $prefix.'PP'.$sourceCode,
-            ];
-            $candidates = array_unique(array_merge($candidates, ($reportedActiveCodes ?? collect())
-                ->filter(fn ($code) => $this->sourceCode($code) === $sourceCode)->all()));
-            $reportedCode = $this->firstReportedCode($candidates, $reportedActiveCodes);
-
-            if ($reportedCode) {
-                return [$sourceCode => [
-                    'state' => 'active',
-                    'portal_code' => $reportedCode,
-                    'property' => ['propertyCode' => $reportedCode],
-                    'response' => ['source' => 'consult-all-properties'],
-                ]];
-            }
-
-            $state = $this->bestStateFromResults($candidates, $results);
+        return $sourceCodes->mapWithKeys(function (string $sourceCode) use ($candidatesBySource, $results, $reportedActiveCodes) {
+            $state = $this->bestStateFromResults($candidatesBySource->get($sourceCode), $results);
             if ($reportedActiveCodes === null && $state['state'] !== 'active') {
                 $state['state'] = 'unavailable';
             }
@@ -87,14 +83,75 @@ class CiencuadrasActiveProperties
         string $sourceCode,
         PortalCredential $credential
     ): ?string {
-        $prefix = (string) config('portals.ciencuadras.property_code_prefix', '22130-');
         $sourceCode = $this->sourceCode($sourceCode);
+        $state = $this->inspectSourceCodes([$sourceCode], $credential)->get($sourceCode);
 
-        return $this->firstReportedCode([
-            $prefix.$sourceCode,
-            $prefix.'P'.$sourceCode,
-            $prefix.'PP'.$sourceCode,
-        ], $this->reportedActiveCodes($credential));
+        return ($state['state'] ?? null) === 'active' ? $state['portal_code'] : null;
+    }
+
+    /**
+     * Inventario con el estado individual de cada referencia: activos (fila completa), ocultos (inactivos, eliminados o
+     * inexistentes) y las que el portal no respondió. null si no hay sesión o inventario.
+     *
+     * @return array{visible: Collection, hidden: Collection, unknown: Collection}|null
+     */
+    public function verifiedInventory(): ?array
+    {
+        $credential = $this->credential();
+        $codes = $credential ? $this->reportedActiveCodes($credential) : null;
+        if ($codes === null) {
+            return null;
+        }
+        $visible = collect();
+        $hidden = collect();
+        $unknown = collect();
+        foreach ($this->client->consultProperties($codes->all(), $credential) as $code => $result) {
+            $state = ($result['ok'] ?? false) ? $this->stateFromResponse($result['data'] ?? []) : ['state' => 'unknown'];
+            match ($state['state']) {
+                'active' => $visible->push(['propertyCode' => (string) $code] + $state['property']),
+                'inactive', 'missing' => $hidden->push((string) $code),
+                default => $unknown->push((string) $code),
+            };
+        }
+
+        return ['visible' => $visible, 'hidden' => $hidden, 'unknown' => $unknown];
+    }
+
+    /** Referencias visibles según la última lectura completa y reciente; null si no la hay. */
+    public function visibleReferences(): ?Collection
+    {
+        if (! Schema::hasTable('portal_catalog_readings')) {
+            return null;
+        }
+        $scope = ['portal' => 'ciencuadras', 'environment' => (string) config('portals.ciencuadras.environment', 'production')];
+        $reading = DB::table('portal_catalog_readings')->where($scope)->whereIn('status', ['ok', 'partial'])->latest('id')->first();
+        if (! $reading || $reading->coverage !== self::VERIFIED_COVERAGE
+            || now()->subHours(self::READING_HOURS)->gt($reading->finished_at)) {
+            return null;
+        }
+
+        return DB::table('portal_catalog_listings')->where($scope)->where('active', true)->pluck('reference')
+            ->map(fn ($reference) => (string) $reference)->values();
+    }
+
+    /** Fecha de la lectura que respalda visibleReferences(). */
+    public function visibleReadAt(): ?\Illuminate\Support\Carbon
+    {
+        $at = $this->visibleReferences() === null ? null : DB::table('portal_catalog_readings')
+            ->where('portal', 'ciencuadras')->where('environment', (string) config('portals.ciencuadras.environment', 'production'))
+            ->whereIn('status', ['ok', 'partial'])->latest('id')->value('started_at');
+
+        return $at ? \Illuminate\Support\Carbon::parse($at) : null;
+    }
+
+    /** Códigos SKC visibles según la última lectura; si no hay una reciente, el inventario del portal (incluye inactivos). */
+    public function visibleSourceCodes(bool $fresh = false): ?Collection
+    {
+        $visible = $this->visibleReferences();
+
+        return $visible !== null
+            ? $visible->map(fn (string $code) => $this->sourceCode($code))->filter()->unique()->values()
+            : $this->sourceCodes($fresh);
     }
 
     public function inventory(bool $fresh = false): ?Collection
@@ -226,25 +283,6 @@ class CiencuadrasActiveProperties
             ->values();
     }
 
-    protected function firstReportedCode(array $candidates, ?Collection $reportedCodes): ?string
-    {
-        if ($reportedCodes === null) {
-            return null;
-        }
-
-        $byLowercase = $reportedCodes->mapWithKeys(
-            fn (string $code) => [strtolower($code) => $code]
-        );
-
-        foreach ($candidates as $candidate) {
-            if ($reported = $byLowercase->get(strtolower($candidate))) {
-                return $reported;
-            }
-        }
-
-        return null;
-    }
-
     protected function inventoryRows(array $result): ?Collection
     {
         $rows = data_get($result, 'data.message');
@@ -280,7 +318,8 @@ class CiencuadrasActiveProperties
         $candidates = collect([$code, $prefix.$source, $prefix.'P'.$source, $prefix.'PP'.$source])
             ->filter(fn ($candidate) => str_starts_with($candidate, $prefix))
             ->merge($references)->unique()->values();
-        $confirmed = $inventoryKnown && $references->isEmpty();
+        // Seguir en el inventario no significa estar publicado: decide el estado individual de cada variante.
+        $confirmed = $inventoryKnown;
         $checks = [];
         foreach ($candidates as $candidate) {
             $result = $this->client->consultProperty($candidate, $credential);
