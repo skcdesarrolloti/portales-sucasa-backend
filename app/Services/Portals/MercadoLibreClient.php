@@ -134,6 +134,15 @@ class MercadoLibreClient
         return $this->request('GET', "/items/{$itemId}", $credential);
     }
 
+    /** Hasta 20 anuncios por consulta. */
+    public function getItems(array $itemIds, PortalCredential $credential): array
+    {
+        return $this->request('GET', '/items', $credential, query: [
+            'ids' => implode(',', array_slice($itemIds, 0, 20)),
+            'attributes' => 'id,price,status,permalink,pictures',
+        ]);
+    }
+
     public function sellerItems(
         PortalCredential $credential,
         string $status = 'active',

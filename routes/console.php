@@ -37,3 +37,9 @@ Schedule::command('mercadolibre:sync-catalog')
 Schedule::command('proppit:refresh-boosted')
     ->weeklyOn(1, '04:00')
     ->withoutOverlapping();
+
+// Lectura del catálogo de cada portal para la auditoría de Reportes (solo consulta).
+Schedule::command('portals:read-catalog')
+    ->dailyAt('02:30')
+    ->timezone('America/Bogota')
+    ->withoutOverlapping(180);
