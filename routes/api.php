@@ -111,6 +111,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::patch('/fincaraiz/neighborhoods/{id}', [FincaraizNeighborhoodController::class, 'update']);
         Route::post('/fincaraiz/webhook/subscribe', [FincaraizController::class, 'subscribeWebhook']);
         Route::get('/automation', [PortalAutomationController::class, 'index']);
+        Route::get('/automation/health', [PortalAutomationController::class, 'health']);
         Route::get('/automation/catalog-audit', [PortalCatalogAuditController::class, 'index']);
         Route::post('/automation/catalog-audit/{portal}', [PortalCatalogAuditController::class, 'verify']);
         Route::post('/automation/catalog-audit/fincaraiz/export', [PortalCatalogAuditController::class, 'importFincaraizExport']);

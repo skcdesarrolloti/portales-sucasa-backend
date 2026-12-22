@@ -5,8 +5,11 @@ namespace App\Providers;
 use App\Services\Portals\CiencuadrasClient;
 use App\Services\Portals\FincaraizClient;
 use App\Services\Portals\MercadoLibreClient;
+use App\Services\Portals\PortalHealth;
 use App\Services\Portals\ProppitClient;
 use GuzzleHttp\Client;
+use Illuminate\Console\Events\ScheduledTaskFinished;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -35,6 +38,6 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        //
+        Event::listen(fn (ScheduledTaskFinished $event) => PortalHealth::recordTask($event));
     }
 }

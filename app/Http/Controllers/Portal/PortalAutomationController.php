@@ -8,6 +8,7 @@ use App\Models\PortalCredential;
 use App\Models\PropertySyncStatus;
 use App\Services\PortalErrorSummarizer;
 use App\Services\Portals\CiencuadrasActiveProperties;
+use App\Services\Portals\PortalHealth;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -16,6 +17,11 @@ class PortalAutomationController extends Controller
     public function __construct(
         protected CiencuadrasActiveProperties $ciencuadrasActiveProperties,
     ) {}
+
+    public function health(PortalHealth $health): JsonResponse
+    {
+        return response()->json(['Datos' => $health->summary()]);
+    }
 
     public function index(Request $request): JsonResponse
     {

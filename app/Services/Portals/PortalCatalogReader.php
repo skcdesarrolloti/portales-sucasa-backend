@@ -72,6 +72,14 @@ class PortalCatalogReader
             'contracted' => $this->integer($client['initial_quota'] ?? null),
             'used' => $this->integer($client['used_quota'] ?? null),
             'remaining' => $this->integer($client['remained_quota'] ?? null),
+            // Destacados, Asciende y etiquetas. El portal solo informa el saldo, no lo contratado.
+            'products' => collect($client['assignable_products'] ?? [])->filter(fn ($item) => is_array($item) && ! empty($item['identifier']))
+                ->map(fn (array $item) => [
+                    'type' => (string) ($item['type'] ?? ''),
+                    'identifier' => (string) $item['identifier'],
+                    'name' => (string) ($item['name'] ?? $item['identifier']),
+                    'remaining' => $this->integer($item['remained_quota'] ?? null),
+                ])->values()->all(),
         ] : null;
 
         $rows = collect();
