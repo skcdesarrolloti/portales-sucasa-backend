@@ -35,6 +35,11 @@ Schedule::command('portals:highlights')
     ->when(fn () => (bool) config('portals.fincaraiz.highlights.auto'))
     ->withoutOverlapping(30);
 
+Schedule::command('portals:tags')
+    ->everyThirtyMinutes()
+    ->when(fn () => (bool) config('portals.fincaraiz.tags.auto'))
+    ->withoutOverlapping(30);
+
 // Los destacados terminan solos en el portal; aquí se les quita la marca (docs/DESTACADOS.md).
 Schedule::command('highlights:expire')
     ->hourly()

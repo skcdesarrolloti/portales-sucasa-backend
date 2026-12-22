@@ -26,6 +26,21 @@ gasta cupo contratado.
 - Si el anuncio ya tiene otro destacado, no se cambia.
 - Cada envío queda en `portal_highlight_orders`.
 
+## Etiquetas de Finca Raíz
+
+`portals:tags` pone por la API (`CUSTOM_TAG`) las etiquetas del plan, 35 al mes, en los inmuebles públicos que ya las tienen en su ficha:
+«Oportunidad» (`1`) si `oportunidad` es Si y, si no, «Negociable» (`3`). Corre cada 30 minutos junto con los destacados automáticos.
+
+- Primero van los que tienen Gold o Black, luego las oportunidades y, entre ellos, los de cambio más reciente.
+- Un anuncio lleva una sola. Si ya tiene alguna no se toca, y no se repite en el mismo mes del plan (`portal_tag_orders`).
+- La primera vez se envía una sola y no sale otra hasta que el portal la muestre.
+- La API no documenta cómo quitar una etiqueta: cambiar la ficha no la retira.
+- «Bajó de precio» y «Remodelado» no se usan: la ficha no guarda ese dato de forma confiable.
+
+1. `php artisan migrate --force --path=database/migrations/2026_12_22_000002_create_portal_tag_orders_table.php`
+2. `php artisan portals:tags --dry-run`: muestra el cupo y a quién se le pondría. No envía ni gasta nada.
+3. Se apagan solas con `FINCARAIZ_TAGS_AUTO=false`; `FINCARAIZ_TAGS_LIMIT` es el máximo por corrida (10).
+
 ## Lo que la API no permite
 
 - Finca Raíz (contrato 1.0.0) no documenta cómo **quitar** un producto. Liberar el cupo en el dashboard no lo retira del portal.

@@ -2,16 +2,15 @@
 
 namespace App\Console\Commands;
 
-use App\Http\Controllers\Portal\FincaraizController;
-use App\Models\Integration;
-use App\Models\PortalCredential;
+use App\Console\Commands\Concerns\ResolvesFincaraizSettings;
 use App\Services\Portals\FincaraizHighlightBridge;
 use Illuminate\Console\Command;
-use Illuminate\Http\Request;
 use RuntimeException;
 
 class SyncPortalHighlights extends Command
 {
+    use ResolvesFincaraizSettings;
+
     protected $signature = 'portals:highlights
         {--dry-run : Muestra los cupos y qué haría, sin enviar ni gastar nada}
         {--limit= : Máximo de destacados por corrida}
@@ -22,7 +21,7 @@ class SyncPortalHighlights extends Command
 
     private const LABELS = ['confirmed' => 'activo', 'sent' => 'enviado', 'waiting' => 'esperando', 'review' => 'por revisar', 'skipped' => 'omitido', 'failed' => 'falló'];
 
-    public function handle(FincaraizHighlightBridge $bridge, FincaraizController $controller): int
+    public function handle(FincaraizHighlightBridge $bridge): int
     {
         $dryRun = (bool) $this->option('dry-run');
         if (! $dryRun && ! config('portals.fincaraiz.highlights.auto') && ! $this->option('force')) {
@@ -30,13 +29,7 @@ class SyncPortalHighlights extends Command
 
             return self::SUCCESS;
         }
-        $integration = Integration::where('slug', 'fincaraiz')->first();
-        $credentials = PortalCredential::query()->where('integration_id', $integration?->id)->with('user')->latest('updated_at')->get();
-        $credential = $credentials->first(fn (PortalCredential $item) => (bool) data_get($item->data, 'auto_sync')) ?? $credentials->first();
-        $request = Request::create('/console/portals/highlights', 'POST');
-        $request->setUserResolver(fn () => $credential?->user);
-        $settings = $controller->settings($request);
-        if (! trim((string) ($settings['api_key'] ?? '')) || ! trim((string) ($settings['client_id'] ?? ''))) {
+        if (! $settings = $this->fincaraizSettings()) {
             $this->error('Falta la API key o el Client ID de Fincaraíz.');
 
             return self::FAILURE;

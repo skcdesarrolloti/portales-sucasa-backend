@@ -232,6 +232,11 @@ class PortalContracts
         if ($product === 'finca_raiz_etiquetas' && $free !== null && $readAt && $readAt->timestamp >= $start) {
             return [max(0, (int) $item['quantity'] - $free), 'reading', $readAt->toIso8601String()];
         }
+        if ($product === 'finca_raiz_etiquetas' && $seenAt && $seenAt->timestamp >= $start) {
+            $later = Schema::hasTable('portal_tag_orders') ? DB::table('portal_tag_orders')->where('status', 'confirmed')->where('sent_at', '>', $seenAt->copy()->utc()->toDateTimeString())->count() : 0;
+
+            return [(int) $item['used'] + $later, 'seen', $seenAt->toIso8601String()];
+        }
         if ($market === null) {
             return [$item['used'] ?? null, isset($item['used']) ? 'seen' : null, $seenAt?->toIso8601String()];
         }

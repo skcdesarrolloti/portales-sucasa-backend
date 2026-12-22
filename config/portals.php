@@ -53,6 +53,11 @@ return [
             // El plan no trae Silver: el «Silver» interno (56 cupos) es «Asciende tu anuncio» (56 contratados, dura 24 horas).
             'silver_as_turbo' => env('FINCARAIZ_SILVER_AS_TURBO', true),
         ],
+        // Etiquetas Oportunidad y Negociable, desde la ficha. Gastan cupo del plan: van con los destacados automáticos.
+        'tags' => [
+            'auto' => env('FINCARAIZ_TAGS_AUTO', env('FINCARAIZ_HIGHLIGHTS_AUTO', false)),
+            'limit' => env('FINCARAIZ_TAGS_LIMIT', 10),
+        ],
     ],
 
     'ciencuadras' => [

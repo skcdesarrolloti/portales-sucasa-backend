@@ -21,6 +21,7 @@ class PortalHealth
         'ciencuadras:verify-pending' => ['Ciencuadras: comprobar pendientes', 90],
         'ciencuadras:reconcile-active' => ['Ciencuadras: comparar inventario', 60],
         'portals:highlights' => ['Finca Raíz: activar destacados', 60],
+        'portals:tags' => ['Finca Raíz: poner etiquetas', 120],
         'proppit:sync-highlights' => ['Proppit: cerrar los ya superdestacados', 180],
         'highlights:expire' => ['Quitar destacados que ya terminaron', 180],
         'portals:contracts' => ['Contratos: calcular lo usado', 180],
@@ -49,6 +50,7 @@ class PortalHealth
     protected function tasks(): array
     {
         $off = ['portals:highlights' => ! config('portals.fincaraiz.highlights.auto'),
+            'portals:tags' => ! config('portals.fincaraiz.tags.auto'),
             'proppit:sync-highlights' => ! config('portals.proppit.crms.sync'),
             'ciencuadras:reconcile-active' => ! config('portals.ciencuadras.auto_sync')];
 
