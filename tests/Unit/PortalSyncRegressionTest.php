@@ -79,7 +79,8 @@ class PortalSyncRegressionTest extends TestCase
 
     public function test_recoverable_portal_rejections_are_retried_once_a_day(): void
     {
-        foreach (['Ad not processed yet', 'No se pudieron cargar las fotos del inmueble.', 'El inmueble que desea actualizar no existe'] as $error) {
+        foreach (['Ad not processed yet', 'No se pudieron cargar las fotos del inmueble.', 'El inmueble que desea actualizar no existe',
+            'Listing has no photos.', 'Error Sending Data to Fincaraiz Core', "Duplicate entry '1785811329' for key 'codigo'"] as $error) {
             $sync = fn (int $hours) => new PropertySyncStatus(['last_attempt_at' => now()->subHours($hours), 'attempts' => 100, 'last_error' => $error]);
             $this->assertFalse(PortalSyncPolicy::retryError((object) [], $sync(20)));
             $this->assertTrue(PortalSyncPolicy::retryError((object) [], $sync(25)));

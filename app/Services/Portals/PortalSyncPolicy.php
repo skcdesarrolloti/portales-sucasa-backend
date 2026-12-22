@@ -50,7 +50,9 @@ class PortalSyncPolicy
             'no quota', 'no_quota', 'task_expired', 'sellandrentnotsupported', 'property is deleted', 'listing_deleted',
             'portal_missing', 'portal_hidden', 'ad not found', 'listing not found', 'not processed yet',
             // Ciencuadras: no pudo descargar las fotos, o se actualizó con un código que no era el del anuncio.
-            'no se pudieron cargar las fotos', 'desea actualizar no existe'])
+            'no se pudieron cargar las fotos', 'desea actualizar no existe',
+            // Fincaraíz: se activó antes de que procesara las fotos, o falló por dentro. Al reintentar se reenvía todo.
+            'listing has no photos', 'error sending data to fincaraiz', 'duplicate entry'])
             ->contains(fn ($text) => str_contains($error, $text));
         // Los datos incompletos se revisan aquí mismo, sin llamar al portal: basta con volver a mirarlos una vez al día.
         if (data_get($sync->last_response, 'validation_errors')) {
