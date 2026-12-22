@@ -313,6 +313,8 @@ backend/
 | POST   | `/api/portals/properties/{code}/proppit/pause` | sí | Despublicar en Proppit |
 | POST   | `/api/portals/properties/{code}/proppit/verify` | sí | Verificar en Proppit |
 
+Lo que falta por hacer en portales y destacados está en [`docs/PENDIENTES.md`](docs/PENDIENTES.md).
+
 La configuración, prueba en QA y promoción segura de Fincaraíz están documentadas en [`docs/FINCARAIZ.md`](docs/FINCARAIZ.md).
 
 ## Troubleshooting
