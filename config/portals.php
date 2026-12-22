@@ -103,6 +103,13 @@ return [
         'auto_sync_limit' => env('PROPPIT_AUTO_SYNC_LIMIT', 20),
         'auto_sync_scan' => env('PROPPIT_AUTO_SYNC_SCAN', 500),
         'public_url' => env('PROPPIT_PUBLIC_URL'),
+        // API de solo consulta que dice cuáles están superdestacados. Si Proppit da otras credenciales para ella, van aquí.
+        'crms' => [
+            'url' => env('PROPPIT_CRMS_URL', 'https://crms.proppit.com/api'),
+            'client_id' => env('PROPPIT_CRMS_CLIENT_ID', env('PROPPIT_CLIENT_ID', env('PROPPIT_USER'))),
+            'client_secret' => env('PROPPIT_CRMS_CLIENT_SECRET', env('PROPPIT_CLIENT_SECRET', env('PROPPIT_PASSWORD'))),
+            'sync' => env('PROPPIT_HIGHLIGHTS_SYNC', false),
+        ],
     ],
 
 ];

@@ -8,7 +8,12 @@ use App\Models\Property;
 use App\Models\PropertySyncStatus;
 use App\Services\Portals\FincaraizClient;
 use App\Services\Portals\FincaraizPropertyMapper;
+use App\Services\Portals\ProppitClient;
 use App\Services\WordPressHighlightService;
+use GuzzleHttp\Client;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -195,6 +200,47 @@ class PortalHighlightBridgeTest extends TestCase
         $this->artisan('portals:highlights')->assertSuccessful();
         $this->assertSame([], $this->sent);
         $this->assertSame(['destacado', 'pendiente'], [$this->state($done), $this->state($other)]);
+    }
+
+    public function test_proppit_requests_close_when_the_portal_shows_them_superboosted(): void
+    {
+        config(['portals.proppit.crms' => ['url' => 'https://crms.test/api', 'client_id' => 'id', 'client_secret' => 'clave', 'sync' => true], 'portals.proppit.publisher_external_id' => 'skc']);
+        DB::connection('wordpress')->table('wp_jet_cct_funcionarios')->update(['proppit_promocionados' => '5']);
+        $live = $this->request('10', 'proppit_promocionados');
+        $waiting = $this->request('11', 'proppit_promocionados');
+        foreach ([['12', now()->subDays(40)], ['13', now()->subHour()], ['14', now()->subDays(40)]] as [$code, $at]) {
+            DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->insert(['_ID' => (int) $code, 'codigo' => $code, 'estado' => 'Publico', 'proppit_promocionado' => 'Si', 'destacado' => 'Si', 'fecha_destacado' => $at->timestamp]);
+        }
+        $listing = fn (string $code, string $publisher = 'skc'): array => ['referenceId' => $code, 'status' => 'published', 'boosting' => 'superboosted', 'publisher' => ['externalId' => $publisher]];
+        $calls = [];
+        $replies = [];
+        $this->app->instance(ProppitClient::class, new ProppitClient(new Client(['handler' => HandlerStack::create(function ($request) use (&$calls, &$replies) {
+            $calls[] = $request->getMethod().' '.$request->getUri()->getPath().'?'.$request->getUri()->getQuery().' '.$request->getBody();
+
+            return Create::promiseFor(new Response($replies === [] ? 500 : 200, [], json_encode(array_shift($replies) ?? [])));
+        })])));
+        $mark = fn (string $code): ?string => DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->where('codigo', $code)->value('proppit_promocionado');
+        $pages = [['access_token' => 'llave'],
+            ['listings' => [$listing('10'), $listing('14')], 'page' => ['total' => 4]],
+            ['listings' => [$listing('99'), $listing('11', 'otra')], 'page' => ['total' => 4]]];
+
+        $replies = array_slice($pages, 0, 2); // La segunda página falla: no se toca nada.
+        $this->artisan('proppit:sync-highlights')->assertFailed();
+        $this->assertSame(['pendiente', 'Si'], [$this->state($live), $mark('12')]);
+
+        $replies = $pages;
+        $this->artisan('proppit:sync-highlights', ['--dry-run' => true])->expectsOutputToContain('Cerradas: 1 | Liberadas: 1 | Sin poder: 0 | En Proppit sin registrar aquí: 1.')->assertSuccessful();
+        $this->assertSame('pendiente', $this->state($live));
+
+        $replies = $pages;
+        $this->artisan('proppit:sync-highlights')->expectsOutputToContain('Cerradas: 1 | Liberadas: 1 | Sin poder: 0 | En Proppit sin registrar aquí: 1.')->assertSuccessful();
+        $this->assertSame(['destacado', 'pendiente'], [$this->state($live), $this->state($waiting)], 'El 11 superdestacado es de otra inmobiliaria.');
+        $this->assertSame(['Si', 'No', 'Si', 'Si'], array_map($mark, ['10', '12', '13', '14']), 'El 13 se marcó hace una hora: se espera.');
+        $this->assertStringContainsString('client_id=id&client_secret=clave', $calls[0]);
+        $this->assertStringContainsString('boosting=superboosted&status=published&limit=100&offset=2', end($calls));
+        $this->assertSame([], array_filter($calls, fn (string $call): bool => ! str_starts_with($call, 'GET ') && ! str_contains($call, '/token')), 'Solo consulta: no escribe nada en Proppit.');
+        config(['portals.proppit.crms.sync' => false]);
+        $this->artisan('proppit:sync-highlights')->expectsOutputToContain('Apagado');
     }
 
     public function test_silver_only_uses_asciende_when_it_is_allowed(): void

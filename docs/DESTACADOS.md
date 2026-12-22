@@ -29,7 +29,31 @@ gasta cupo contratado.
 ## Lo que la API no permite
 
 - Finca Raíz (contrato 1.0.0) no documenta cómo **quitar** un producto. Liberar el cupo en el dashboard no lo retira del portal.
-- Ciencuadras no ofrece destacados por API. Proppit solo los que ya envía `isBoosted`.
+- Ciencuadras no ofrece destacados por API: se activan en su web y se marcan en Por activar.
+- Proppit no deja activar un superdestacado por API (`isBoosted` solo es el destacado normal), pero sí informa cuáles lo están.
+
+## Proppit: cerrar solo lo que ya se activó
+
+`proppit:sync-highlights` consulta la API de Proppit para CRM (`crms.proppit.com`, solo lectura) y compara con lo nuestro:
+
+- cierra las solicitudes de los que ya están superdestacados;
+- libera el cupo de los marcados que allá ya no lo están (con un día de espera para los recién marcados);
+- dice cuántos están superdestacados sin registrar aquí.
+
+Si no logra leer la lista completa, no cambia nada. Corre cada hora cuando `PROPPIT_HIGHLIGHTS_SYNC=true`; viene **apagado**.
+
+1. `php artisan proppit:sync-highlights --dry-run`: usa las mismas credenciales de publicar.
+2. Si Proppit no las acepta, se piden a crms@lifullconnect.com y van en `PROPPIT_CRMS_CLIENT_ID` y `PROPPIT_CRMS_CLIENT_SECRET`.
+3. Con la prueba bien: `PROPPIT_HIGHLIGHTS_SYNC=true` en `.env` y `php artisan optimize`.
+
+## Qué queda automático
+
+| Paso | Finca Raíz | Proppit | Ciencuadras |
+|---|---|---|---|
+| Elegir y pedir (agente del dashboard) | Sí | Sí | Sí |
+| Activar en el portal | Sí (`portals:highlights`) | A mano en su web | A mano en su web |
+| Cerrar la solicitud | Sí | Sí (`proppit:sync-highlights`) | A mano, en Por activar |
+| Quitar la marca al terminar | Sí | Sí, cuando deja de estar | Sí, por fecha |
 
 ## Cupos y duración de cada portal (visto en las cuentas el 22-dic-2026)
 

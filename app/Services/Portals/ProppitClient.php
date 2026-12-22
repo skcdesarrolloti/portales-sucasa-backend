@@ -10,6 +10,7 @@ use GuzzleHttp\Pool;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Psr\Http\Message\ResponseInterface;
+use RuntimeException;
 use Throwable;
 
 class ProppitClient
@@ -257,6 +258,46 @@ class ProppitClient
         ]);
     }
 
+    /**
+     * Referencias superdestacadas ahora en Proppit, según su API para CRM (solo consulta: activar se hace en su web).
+     * Lanza un error si no se pudo leer la lista completa: una lista a medias quitaría marcas que siguen vigentes.
+     *
+     * @return array<int, string>
+     */
+    public function superboosted(): array
+    {
+        $base = rtrim((string) config('portals.proppit.crms.url'), '/');
+        $login = $this->request('POST', $base.'/token', ['auth' => false, 'form' => [
+            'client_id' => config('portals.proppit.crms.client_id'), 'client_secret' => config('portals.proppit.crms.client_secret'),
+        ]]);
+        $token = data_get($login, 'data.access_token');
+        if (! ($login['ok'] ?? false) || ! is_string($token) || $token === '') {
+            throw new RuntimeException('Proppit no aceptó las credenciales de su API para CRM (respuesta '.($login['status'] ?? 'sin conexión').'). Se piden a crms@lifullconnect.com.');
+        }
+        $publisher = trim((string) config('portals.proppit.publisher_external_id'));
+        [$codes, $offset, $total] = [[], 0, null];
+        do {
+            $page = $this->request('GET', $base.'/listings', ['token' => $token, 'query' => ['boosting' => 'superboosted', 'status' => 'published', 'limit' => 100, 'offset' => $offset]]);
+            $rows = data_get($page, 'data.listings');
+            $total = data_get($page, 'data.page.total');
+            if (! ($page['ok'] ?? false) || ! is_array($rows) || ! is_int($total)) {
+                throw new RuntimeException('Proppit no entregó la lista completa de superdestacados.');
+            }
+            foreach ($rows as $row) {
+                $owner = trim((string) data_get($row, 'publisher.externalId'));
+                if (($row['boosting'] ?? null) === 'superboosted' && ($publisher === '' || $owner === '' || $owner === $publisher)) {
+                    $codes[] = trim((string) ($row['referenceId'] ?? ''));
+                }
+            }
+            $offset += count($rows);
+        } while ($rows !== [] && $offset < $total);
+        if ($offset < $total) {
+            throw new RuntimeException('Proppit no entregó la lista completa de superdestacados.');
+        }
+
+        return array_values(array_unique(array_filter($codes)));
+    }
+
     protected function countryPath(string $suffix): string
     {
         return '/proppit/' . rawurlencode(strtoupper((string) config('portals.proppit.country', 'CO'))) . $suffix;
@@ -281,6 +322,10 @@ class ProppitClient
             ];
             if (array_key_exists('json', $options)) {
                 $requestOptions['json'] = $options['json'];
+            }
+            if (array_key_exists('form', $options)) {
+                unset($requestOptions['headers']['Content-Type']);
+                $requestOptions['form_params'] = $options['form'];
             }
 
             $response = $this->http->request($method, $this->absolute($path), $requestOptions);

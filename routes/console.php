@@ -40,6 +40,11 @@ Schedule::command('highlights:expire')
     ->hourly()
     ->withoutOverlapping(30);
 
+Schedule::command('proppit:sync-highlights')
+    ->hourlyAt(20)
+    ->when(fn () => (bool) config('portals.proppit.crms.sync'))
+    ->withoutOverlapping(30);
+
 Schedule::command('mercadolibre:sync-catalog')
     ->dailyAt('03:30')
     ->withoutOverlapping();
