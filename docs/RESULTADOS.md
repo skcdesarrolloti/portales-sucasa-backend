@@ -16,6 +16,21 @@ Reportes lo entrega en `reportes/portales/resultados`.
 
 Instalar: `php artisan migrate --force --path=database/migrations/2026_12_21_000003_create_portal_results_tables.php`
 
+## Por qué canal llegó primero cada cliente
+
+`portals:origins` lo calcula cada madrugada para las tareas de arriendo y venta del año y lo deja en `portal_origins`. Reportes lo
+entrega en `reportes/portales/origen`. No cambia el medio de la tarea.
+
+- Junta las llamadas de Comercial con los contactos que se cargan de cada portal. **Sin esos archivos casi no hay qué comparar:** en 2026,
+  de 4.836 personas en las llamadas de arriendo solo 7 aparecen por más de un canal, porque se registra un solo contacto.
+- Cuenta lo ocurrido hasta 60 días antes de la tarea y después de la tarea anterior de esa persona.
+- `confirmed`: se sabe cuál fue primero. `ambiguous`: dos canales el mismo día sin hora (`same_day`), o un correo igual con otro teléfono
+  que cambiaría el resultado (`identity`). `pending`: no hay contacto registrado; por ejemplo, una tarea abierta con una llamada de años atrás.
+- Si un dato llega tarde y cambia el resultado, el anterior queda en `previous`. La regla lleva versión (`rule_version`).
+
+Instalar: `php artisan migrate --force --path=database/migrations/2026_12_22_000003_create_portal_origins_table.php` y luego
+`php artisan portals:origins` (`--dry-run` solo muestra el resumen).
+
 ## Por qué no hay un robot que entre solo
 
 - **Finca Raíz**: sus términos piden abstenerse de usar scraping, bots y crawlers (<https://www.fincaraiz.com.co/informacion#terminos-y-condiciones>).

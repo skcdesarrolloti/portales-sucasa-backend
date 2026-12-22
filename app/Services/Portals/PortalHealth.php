@@ -25,6 +25,7 @@ class PortalHealth
         'proppit:sync-highlights' => ['Proppit: cerrar los ya superdestacados', 180],
         'highlights:expire' => ['Quitar destacados que ya terminaron', 180],
         'portals:contracts' => ['Contratos: calcular lo usado', 180],
+        'portals:origins' => ['Primer canal de cada cliente', 1620],
         'portals:read-catalog' => ['Lectura diaria de los portales', 1620],
     ];
 

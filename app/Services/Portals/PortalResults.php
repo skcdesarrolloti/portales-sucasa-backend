@@ -112,7 +112,8 @@ class PortalResults
         ];
     }
 
-    protected function contactHash(?string $phone, ?string $email): ?string
+    /** Huella con clave del teléfono o, si falta, del correo. También la usa PortalOrigins. */
+    public function contactHash(?string $phone, ?string $email): ?string
     {
         $digits = substr((string) preg_replace('/\D+/', '', (string) $phone), -10);
         $email = mb_strtolower(trim((string) $email));

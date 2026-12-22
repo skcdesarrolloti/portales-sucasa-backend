@@ -50,6 +50,12 @@ Schedule::command('portals:contracts')
     ->hourlyAt(10)
     ->withoutOverlapping(30);
 
+// Por qué canal llegó primero cada búsqueda (docs/RESULTADOS.md).
+Schedule::command('portals:origins')
+    ->dailyAt('03:10')
+    ->timezone('America/Bogota')
+    ->withoutOverlapping(60);
+
 Schedule::command('proppit:sync-highlights')
     ->hourlyAt(20)
     ->when(fn () => (bool) config('portals.proppit.crms.sync'))
