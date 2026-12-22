@@ -46,6 +46,13 @@ return [
         'auto_sync_scan' => env('FINCARAIZ_AUTO_SYNC_SCAN', 500),
         'reconcile_concurrency' => env('FINCARAIZ_RECONCILE_CONCURRENCY', 4),
         'reconcile_preview_minutes' => env('FINCARAIZ_RECONCILE_PREVIEW_MINUTES', 10),
+        // Destacados pedidos en el dashboard comercial. Gastan cupo contratado: apagado hasta que se active en el servidor.
+        'highlights' => [
+            'auto' => env('FINCARAIZ_HIGHLIGHTS_AUTO', false),
+            'limit' => env('FINCARAIZ_HIGHLIGHTS_LIMIT', 10),
+            // El plan actual no tiene Silver. Con true, un «Silver» interno se activa como «Asciende tu anuncio».
+            'silver_as_turbo' => env('FINCARAIZ_SILVER_AS_TURBO', false),
+        ],
     ],
 
     'ciencuadras' => [

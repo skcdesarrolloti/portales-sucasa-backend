@@ -30,6 +30,11 @@ Schedule::command('proppit:auto-sync')
     ->everyFiveMinutes()
     ->withoutOverlapping();
 
+Schedule::command('portals:highlights')
+    ->everyTenMinutes()
+    ->when(fn () => (bool) config('portals.fincaraiz.highlights.auto'))
+    ->withoutOverlapping(30);
+
 Schedule::command('mercadolibre:sync-catalog')
     ->dailyAt('03:30')
     ->withoutOverlapping();

@@ -6,6 +6,7 @@ use App\Models\User;
 use Carbon\Carbon;
 use DomainException;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use OutOfBoundsException;
 use stdClass;
@@ -470,6 +471,34 @@ class WordPressHighlightService
             ],
             'markets' => $this->marketOptions(),
         ];
+    }
+
+    /** Solicitudes pendientes de esos portales, de inmuebles públicos, por orden de llegada. */
+    public function pendingFor(array $markets, array $codes = []): Collection
+    {
+        return $this->pendingRequestsQuery()->whereIn('s.portal', $markets)->where('i.estado', 'Publico')
+            ->when($codes, fn (Builder $query) => $query->whereIn('s.codigo_inmueble', $codes))
+            ->orderBy('s.requested_at')->orderBy('s.id')->get()->unique('id')->values();
+    }
+
+    public function requestIsPending(string $requestId): bool
+    {
+        return DB::connection('wordpress')->table('wp_skc_destacado_solicitudes')->where(['id' => $requestId, 'estado' => 'pendiente'])->exists();
+    }
+
+    /** Motivo por el que completeRequest() rechazaría la solicitud por cupo. $reserved: destacados ya enviados sin cerrar. */
+    public function completionProblem(stdClass $request, int $reserved = 0): ?string
+    {
+        $employeeId = (string) ($request->solicitado_por_id ?? '');
+        $name = (string) ($request->solicitado_por_nombre ?? 'Funcionario');
+        $quota = DB::connection('wordpress')->table('wp_jet_cct_funcionarios')->where('id_empleado', $employeeId)->first();
+        if (! $quota) {
+            return "No se encontraron cupos configurados para {$name}.";
+        }
+        $assigned = max(0, (int) ($quota->{$request->portal} ?? 0));
+        $used = (int) ($this->quotaUsage([$employeeId])[$employeeId][$request->portal]['used'] ?? 0) + $reserved;
+
+        return $used < $assigned ? null : "{$name} no tiene cupo interno libre. Asignados: {$assigned}, usados: {$used}.";
     }
 
     public function completeRequest(string $requestId, User $actor): array

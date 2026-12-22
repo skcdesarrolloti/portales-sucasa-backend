@@ -838,7 +838,7 @@ class FincaraizController extends Controller
         return $status >= 400 && $status <= 599 ? $status : 502;
     }
 
-    protected function settings(Request $request): array
+    public function settings(Request $request): array
     {
         $credential = $this->userCredential($request);
         $data = $credential?->data ?? [];
