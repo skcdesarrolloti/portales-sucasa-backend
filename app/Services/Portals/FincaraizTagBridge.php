@@ -42,15 +42,17 @@ class FincaraizTagBridge extends FincaraizHighlightBridge
             $summary[$result]++;
             $report($code, $result, $detail);
         };
-        $products = $this->products($settings)->where('type', self::TYPE)->values();
-        if ($products->isEmpty()) {
-            $report('Etiquetas', 'skipped', 'El contrato no las incluye.');
-
-            return $summary;
-        }
+        // Primero las ya enviadas: al acabarse el cupo Fincaraíz deja de listar el producto, y las últimas quedaban sin confirmar.
         if (! $dryRun) {
             PortalTagOrder::query()->whereIn('status', ['sending', 'sent'])->oldest('updated_at')->limit(self::MAX_CALLS)->get()
                 ->each(fn (PortalTagOrder $order) => $note($order->code, ...$this->checkTag($order, $settings)));
+        }
+
+        $products = $this->products($settings)->where('type', self::TYPE)->values();
+        if ($products->isEmpty()) {
+            $report('Etiquetas', 'skipped', 'Sin cupo: se acabó el del mes o el contrato no las incluye.');
+
+            return $summary;
         }
 
         // Prueba: hasta ver una puesta de verdad, solo va una y no se envía otra mientras no se confirme.

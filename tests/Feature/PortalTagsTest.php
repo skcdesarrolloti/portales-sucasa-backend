@@ -21,7 +21,7 @@ class PortalTagsTest extends TestCase
 
     private array $sent = [];
 
-    private int $quota = 31;
+    private ?int $quota = 31;
 
     private array $patchResponse = ['ok' => true, 'status' => 202, 'data' => ['task' => ['id' => 'tarea']]];
 
@@ -56,7 +56,7 @@ class PortalTagsTest extends TestCase
         Integration::create(['name' => 'Fincaraíz', 'slug' => 'fincaraiz']);
 
         $client = $this->createMock(FincaraizClient::class);
-        $client->method('getClients')->willReturnCallback(fn () => ['ok' => true, 'data' => [['id' => 'cliente', 'assignable_products' => [
+        $client->method('getClients')->willReturnCallback(fn () => ['ok' => true, 'data' => [['id' => 'cliente', 'assignable_products' => $this->quota === null ? [] : [
             ['id' => 1, 'name' => 'Oportunidad', 'type' => 'CUSTOM_TAG', 'identifier' => '1', 'remained_quota' => $this->quota],
             ['id' => 3, 'name' => 'Negociable', 'type' => 'CUSTOM_TAG', 'identifier' => '3', 'remained_quota' => $this->quota],
         ]]]]);
@@ -126,6 +126,17 @@ class PortalTagsTest extends TestCase
         $this->portal['fr-10']['assigned_products'] = [];
         $this->artisan('portals:tags')->assertSuccessful();
         $this->assertContains('fr-10 [{"type":"CUSTOM_TAG","identifier":"1"}]', $this->sent);
+    }
+
+    public function test_the_last_ones_are_confirmed_when_the_portal_stops_listing_the_product(): void
+    {
+        PortalTagOrder::create(['code' => '10', 'period' => '2026-11-29', 'tag' => '1', 'listing_id' => 'fr-10', 'status' => 'sent', 'sent_at' => now()]);
+        $this->property('10', ['oportunidad' => 'Si'], [['type' => 'CUSTOM_TAG', 'identifier' => '1']]);
+        $this->property('11', ['oportunidad' => 'Si']);
+        $this->quota = null;
+        $this->artisan('portals:tags')->expectsOutputToContain('Sin cupo')->assertSuccessful();
+        $this->assertSame('confirmed', PortalTagOrder::firstWhere('code', '10')->status);
+        $this->assertSame([], $this->sent);
     }
 
     public function test_without_quota_or_when_off_nothing_is_sent_and_a_rejection_is_not_insisted(): void
