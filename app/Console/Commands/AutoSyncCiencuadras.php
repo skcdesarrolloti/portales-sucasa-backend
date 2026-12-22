@@ -169,7 +169,11 @@ class AutoSyncCiencuadras extends Command
                     $references = ($portalState['references'] ?? []) ?: array_values(array_filter([
                         ($portalState['state'] ?? null) === 'inactive' ? $portalState['portal_code'] : $sync?->external_id,
                     ]));
-                    if ($references) {
+                    if ($action === 'update' && ($portalState['state'] ?? null) === 'missing' && ($portalState['listed'] ?? null) === false) {
+                        // Nunca llegó a crearse (la primera publicación falló): actualizarlo fallaría siempre.
+                        $this->line("{$code}: no existe en Ciencuadras; se publica.");
+                        $action = 'publish';
+                    } elseif ($references) {
                         $mapped['payload']['propertyCode'] = $this->payloadCode($references[0]);
                     }
                 }

@@ -7,6 +7,7 @@ use App\Models\Integration;
 use App\Models\Property;
 use App\Models\PropertySyncStatus;
 use App\Services\Portals\CiencuadrasClient;
+use App\Services\Portals\CiencuadrasPropertyMapper;
 use App\Services\Portals\PortalSyncPolicy;
 use App\Services\Portals\PortalWorkQueue;
 use App\Services\Portals\ProppitClient;
@@ -175,6 +176,35 @@ class PortalAutomationRecoveryTest extends TestCase
         $this->assertSame(['inmueble;codigo_ciencuadras;accion', '10;22130-P10;desactivar', '10;22130-PP10;conservar',
             '20;22130-PP20;revisar', '20;22130-PP20;revisar'], explode("\n", trim(str_replace("\xEF\xBB\xBF", '', file_get_contents($file)))));
         unlink($file);
+    }
+
+    public function test_ciencuadras_creates_a_listing_whose_first_publication_failed(): void
+    {
+        config(['portals.ciencuadras.environment' => 'production', 'portals.ciencuadras.auto_sync' => true]);
+        $integration = Integration::create(['name' => 'Ciencuadras', 'slug' => 'ciencuadras']);
+        $sent = [];
+        foreach (['10', '20', '30'] as $code) {
+            $this->row($code, 'Publico', '2026-01-01');
+            $this->track($integration, $code, 'error', ['last_error' => 'El inmueble que desea actualizar no existe', 'last_attempt_at' => now()->subDays(2), 'attempts' => 3]);
+        }
+        $client = $this->createMock(CiencuadrasClient::class);
+        $client->method('login')->willReturn(['ok' => true, 'data' => []]);
+        $client->method('extractToken')->willReturn('test');
+        $client->method('consultAllProperties')->willReturn(['ok' => true, 'data' => ['message' => [['propertyCode' => '22130-P20']]]]);
+        // El 10 no existe; el 30 no se pudo consultar, así que no se crea por si acaso.
+        $client->method('consultProperties')->willReturnCallback(fn (array $codes) => collect($codes)->mapWithKeys(fn ($code) => [$code => str_ends_with($code, '-30')
+            ? ['ok' => false, 'data' => null] : ['ok' => true, 'data' => ['message' => 'El inmueble que esta buscando no existe']]])->all());
+        $client->method('insertProperty')->willReturnCallback(function (array $payload) use (&$sent) { $sent[] = 'crear '.$payload['propertyCode']; return ['ok' => false, 'data' => []]; });
+        $client->method('updateProperty')->willReturnCallback(function (array $payload) use (&$sent) { $sent[] = 'actualizar '.$payload['propertyCode']; return ['ok' => false, 'data' => []]; });
+        $client->method('consultProperty')->willReturn(['ok' => true, 'data' => ['message' => 'El inmueble que esta buscando no existe']]);
+        $this->app->instance(CiencuadrasClient::class, $client);
+        $mapper = $this->createMock(CiencuadrasPropertyMapper::class);
+        $mapper->method('fromCode')->willReturnCallback(fn (string $code) => ['property' => Property::where('code', $code)->first(), 'payload' => ['propertyCode' => $code], 'errors' => [], 'source' => []]);
+        $this->app->instance(CiencuadrasPropertyMapper::class, $mapper);
+
+        $this->artisan('ciencuadras:auto-sync', ['--code' => ['10', '20', '30']])->run();
+        sort($sent);
+        $this->assertSame(['actualizar 30', 'actualizar P20', 'crear 10'], $sent);
     }
 
     public function test_a_failing_fincaraiz_withdrawal_waits_an_hour_and_is_recorded(): void
