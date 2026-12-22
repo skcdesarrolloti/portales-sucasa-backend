@@ -31,13 +31,23 @@ gasta cupo contratado.
 - Finca Raíz (contrato 1.0.0) no documenta cómo **quitar** un producto. Liberar el cupo en el dashboard no lo retira del portal.
 - Ciencuadras no ofrece destacados por API. Proppit solo los que ya envía `isBoosted`.
 
-## Cuánto duran y cuándo se renuevan (visto en la oficina virtual el 22-dic-2026)
+## Cupos y duración de cada portal (visto en las cuentas el 22-dic-2026)
 
-| Interno | En Finca Raíz | Cupos al mes | Límite interno | Dura |
+Las reglas están en `app/Services/HighlightPeriod.php` y, iguales, en el dashboard comercial (`CommercialHighlightPeriod`).
+Si cambia un plan, se cambian en los dos.
+
+| Interno | En el portal | Contratado | Se renueva | Dura |
 |---|---|---|---|---|
-| Silver | Asciende tu anuncio | 56 | 56 | 24 horas |
-| Gold | Gold | 28 | 27 | 30 días |
-| Black | Black | 28 | 25 | 30 días |
+| Finca Raíz Silver | Asciende tu anuncio | 56 al mes | El 29 | 24 horas |
+| Finca Raíz Gold | Gold | 28 al mes | El 29 | 30 días |
+| Finca Raíz Black | Black | 28 al mes | El 29 | 30 días |
+| Ciencuadras Ascendido | Ascendidos | 180 por 3 meses (60 al mes) | El 4 | 1 día |
+| Ciencuadras Destacado | Destacados | 180 por 3 meses (60 al mes) | El 4 | 1 mes |
+| Proppit | Superdestacado | 200 a la vez | No aplica | No vence |
 
-- Los cupos se renuevan el 29 de cada mes y los que no se usaron se pierden.
-- El dashboard comercial **no vence** los destacados: la marca sigue en «Si» y ocupa el cupo de quien lo pidió hasta que alguien la libera.
+- **Finca Raíz y Ciencuadras:** cada activación gasta un cupo del mes, aunque el destacado termine o se quite antes. «Usados» son las
+  activaciones registradas desde la última renovación. En Finca Raíz lo que no se usa se pierde. En Ciencuadras el reparto por mes es
+  nuestro: el portal da los 180 de una vez.
+- **Proppit:** cuentan los que están destacados. Al quitar uno, el cupo queda libre.
+- Lo que se activa en el portal sin registrarlo aquí no cuenta como usado. El 22-dic, 80 de los 93 superdestacados de Proppit no estaban registrados.
+- `highlights:expire` corre cada hora y quita la marca de los destacados que ya terminaron (`--dry-run` solo los muestra).

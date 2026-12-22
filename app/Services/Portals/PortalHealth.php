@@ -21,6 +21,7 @@ class PortalHealth
         'ciencuadras:verify-pending' => ['Ciencuadras: comprobar pendientes', 90],
         'ciencuadras:reconcile-active' => ['Ciencuadras: comparar inventario', 60],
         'portals:highlights' => ['Finca Raíz: activar destacados', 60],
+        'highlights:expire' => ['Quitar destacados que ya terminaron', 180],
         'portals:read-catalog' => ['Lectura diaria de los portales', 1620],
     ];
 

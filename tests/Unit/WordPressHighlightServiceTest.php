@@ -5,6 +5,7 @@ namespace Tests\Unit;
 use App\Models\User;
 use App\Services\WordPressHighlightService;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -232,6 +233,60 @@ class WordPressHighlightServiceTest extends TestCase
 
         $this->expectException(\DomainException::class);
         $service->updateQuotaLimits(['mercado_libre_destacados' => 2]);
+    }
+
+    private function activate(string $code, string $market, string $date): void
+    {
+        $at = Carbon::parse($date, 'America/Bogota')->timestamp;
+        $columns = WordPressHighlightService::MARKETS[$market];
+        DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->where('codigo', $code)->update([$columns['property_column'] => 'Si', 'destacado' => 'Si', 'fecha_destacado' => $at]);
+        DB::connection('wordpress')->table('wp_jet_cct_inmuebles_destacados')->insert(['id_inmueble' => $code, 'fecha' => $at, 'id_empleado' => '20', 'empleado' => 'Asesor Dos', $columns['history_column'] => 'Si']);
+    }
+
+    public function test_monthly_quotas_are_spent_by_activation_until_the_plan_renews(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-22 08:00', 'America/Bogota'));
+        $used = fn (string $market): int => collect((new WordPressHighlightService)->quotas()['items'])->firstWhere('employee_id', '20')['markets'][$market]['used'];
+        $this->activate('300', 'finca_raiz_silver', '2026-11-19 15:00');
+        $this->assertSame(0, $used('finca_raiz_silver'), 'Lo del mes anterior ya no ocupa cupo, aunque siga marcado.');
+        $this->activate('100', 'finca_raiz_silver', '2026-12-20 15:00');
+        (new WordPressHighlightService)->expireFinished();
+        $this->assertSame(1, $used('finca_raiz_silver'), 'Duró un día, pero el cupo del mes ya se gastó.');
+        $this->assertSame(1, $used('proppit_promocionados'), 'Proppit cuenta los que siguen destacados.');
+        $this->assertStringContainsString('se renuevan el 29/12/2026', (new WordPressHighlightService)->quotas()['summary']['markets']['finca_raiz_silver']['note']);
+        $this->travelTo(Carbon::parse('2026-12-29 00:00', 'America/Bogota'));
+        $this->assertSame(0, $used('finca_raiz_silver'), 'El 29 se renuevan.');
+    }
+
+    public function test_finished_highlights_lose_their_mark_and_the_rest_stay(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-22 08:00', 'America/Bogota'));
+        $this->activate('200', 'finca_raiz_gold', '2026-11-19 15:00');
+        $this->activate('300', 'ciencuadras_destacados', '2026-12-10 15:00');
+        $this->artisan('highlights:expire', ['--dry-run' => true])->expectsOutputToContain('200: Finca Raíz Gold terminó el 19/12/2026')->assertSuccessful();
+        $this->assertSame('Si', DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->where('codigo', '200')->value('finca_raiz_gold'));
+
+        $this->artisan('highlights:expire')->expectsOutputToContain('Destacados terminados: 1.')->assertSuccessful();
+        $rows = DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->get()->keyBy('codigo');
+        $this->assertSame(['No', 'Si', 'Si', 'Si'], [$rows['200']->finca_raiz_gold, $rows['200']->proppit_promocionado, $rows['200']->destacado, $rows['200']->marcado_destacado], 'Sigue en Proppit y con su solicitud Silver.');
+        $this->assertSame('Si', $rows['300']->ciencuadras_destacado);
+        $this->assertSame('Si', $rows['100']->mercado_libre_destacado);
+        $log = DB::connection('wordpress')->table('wp_jet_cct_historial_del_inmueble')->sole();
+        $this->assertSame(['200', '20', 'Terminó el destacado en Finca Raíz Gold: dura 30 días y se cumplieron el 19/12/2026.'], [$log->id_inmueble, $log->id_empleado, $log->observacion]);
+        $this->artisan('highlights:expire')->expectsOutputToContain('Destacados terminados: 0.');
+
+        $released = (new WordPressHighlightService)->release('300', new User(['name' => 'Ana', 'legacy_employee_id' => '7']));
+        $this->assertStringContainsString('El cupo ya se gastó al activarlo y vuelve cuando se renueve el plan: Ciencuadras Destacado (04/01/2027)', $released['message']);
+    }
+
+    public function test_the_rules_match_the_commercial_dashboard(): void
+    {
+        $other = dirname(base_path(), 2).'/control-servicios-comerciales/src/Commercial/CommercialHighlightPeriod.php';
+        if (! is_file($other)) {
+            $this->markTestSkipped('El dashboard comercial no está en esta máquina.');
+        }
+        require_once $other;
+        $this->assertSame(\SCM\Commercial\CommercialHighlightPeriod::RULES, \App\Services\HighlightPeriod::RULES);
     }
 
     public function test_it_attributes_an_active_quota_to_the_latest_highlight_employee(): void

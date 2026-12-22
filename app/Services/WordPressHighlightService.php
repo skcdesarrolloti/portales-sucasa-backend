@@ -155,13 +155,88 @@ class WordPressHighlightService
                 'cct_modified' => now(),
             ]);
 
+            $spent = collect($releasedMarkets)->map(fn (array $released): ?string => ($renewal = HighlightPeriod::renewal($released['key'], now()->timestamp)) === null
+                ? null : "{$released['label']} (".HighlightPeriod::day($renewal).')')->filter()->join(', ');
+
             return [
                 'code' => $propertyCode,
                 'released_markets' => $releasedMarkets,
                 'remaining_markets' => $remainingMarkets,
-                'message' => 'Cupo liberado correctamente. El historial se conservó.',
+                'message' => $spent === '' ? 'Cupo liberado correctamente. El historial se conservó.'
+                    : "Destacado liberado. El cupo ya se gastó al activarlo y vuelve cuando se renueve el plan: {$spent}.",
             ];
         });
+    }
+
+    /**
+     * Quita la marca de los destacados que ya cumplieron su tiempo en el portal (HighlightPeriod): allá terminan solos y
+     * aquí seguían activos. Cuenta desde la última activación registrada; si no hay, desde la fecha de destacado del
+     * inmueble; sin fecha no se toca. El dashboard comercial hace lo mismo (CommercialHighlights::expireFinished).
+     *
+     * @return array<int, array{code: string, market_label: string, ended_at: int, status: string}>
+     */
+    public function expireFinished(bool $dryRun = false): array
+    {
+        $now = now()->timestamp;
+        $done = [];
+        foreach (self::MARKETS as $key => $market) {
+            if (HighlightPeriod::days($key) === null) {
+                continue;
+            }
+            foreach (DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->where($market['property_column'], 'Si')->orderBy('_ID')->pluck('_ID') as $id) {
+                $ended = DB::connection('wordpress')->transaction(fn (): ?array => $this->expireOne((int) $id, $key, $now, $dryRun));
+                if ($ended !== null) {
+                    $done[] = $ended;
+                }
+            }
+        }
+
+        return $done;
+    }
+
+    private function expireOne(int $id, string $key, int $now, bool $dryRun): ?array
+    {
+        $market = self::MARKETS[$key];
+        $property = DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->where('_ID', $id)->where($market['property_column'], 'Si')
+            ->when(! $dryRun, fn (Builder $query) => $query->lockForUpdate())->first();
+        if (! $property) {
+            return null;
+        }
+        $code = (string) (($property->codigo ?? '') ?: $property->_ID);
+        $last = DB::connection('wordpress')->table('wp_jet_cct_inmuebles_destacados')->where('id_inmueble', $code)
+            ->where($market['history_column'], 'Si')->orderByDesc('_ID')->first(['fecha', 'id_empleado', 'empleado']);
+        $since = (int) ($last->fecha ?? 0) ?: (int) ($property->fecha_destacado ?? 0);
+        $until = $since > 0 ? HighlightPeriod::expiresAt($key, $since) : null;
+        if ($until === null || $until > $now) {
+            return null;
+        }
+        $ended = ['code' => $code, 'market_label' => $market['label'], 'ended_at' => $until, 'status' => (string) ($property->estado ?? '')];
+        if ($dryRun) {
+            return $ended;
+        }
+
+        $remaining = collect(self::marketsFor($property))->contains(fn (array $other): bool => $other['key'] !== $key);
+        $hasPending = $this->hasPendingMarketRequest($code);
+        DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->where('_ID', $id)->update([
+            $market['property_column'] => 'No',
+            'destacado' => $remaining ? 'Si' : 'No',
+            'marcado_destacado' => $hasPending ? 'Si' : 'No',
+            'fecha_destacado' => ($remaining || $hasPending) ? ($property->fecha_destacado ?? null) : null,
+        ]);
+        $employeeId = trim((string) ($last->id_empleado ?? '')) ?: trim((string) ($property->id_funcionario ?? ''));
+        DB::connection('wordpress')->table('wp_jet_cct_historial_del_inmueble')->insert([
+            'fecha' => $until,
+            'id_inmueble' => $code,
+            'id_empleado' => $employeeId,
+            'funcionario' => trim((string) ($last->empleado ?? '')) ?: trim((string) ($property->funcionario ?? '')),
+            'tipo_reporte' => 'Destacado',
+            'observacion' => "Terminó el destacado en {$market['label']}: dura ".HighlightPeriod::duration($key).' y se cumplieron el '.HighlightPeriod::day($until).'.',
+            'cct_author_id' => (int) $employeeId,
+            'cct_created' => now(),
+            'cct_modified' => now(),
+        ]);
+
+        return $ended;
     }
 
     public function quotas(array $filters = []): array
@@ -918,8 +993,17 @@ class WordPressHighlightService
                 ->selectRaw('id_inmueble, MAX(_ID) as latest_id')
                 ->groupBy('id_inmueble');
             $quotaHolder = DB::raw("COALESCE(NULLIF(TRIM(d.id_empleado), ''), NULLIF(TRIM(i.id_funcionario), ''))");
+            // Con cupos por mes (Finca Raíz y Ciencuadras) cuenta lo activado desde la renovación, aunque ya haya terminado.
+            $start = HighlightPeriod::start($key, now()->timestamp);
 
-            DB::connection('wordpress')
+            ($start !== null ? DB::connection('wordpress')
+                ->table('wp_jet_cct_inmuebles_destacados as d')
+                ->where('d.'.$market['history_column'], 'Si')
+                ->where('d.fecha', '>=', $start)
+                ->whereIn(DB::raw('TRIM(d.id_empleado)'), $employeeIds)
+                ->selectRaw('TRIM(d.id_empleado) as quota_employee_id, COUNT(*) as aggregate')
+                ->groupBy(DB::raw('TRIM(d.id_empleado)'))
+            : DB::connection('wordpress')
                 ->table('wp_jet_cct_inmuebles as i')
                 ->leftJoinSub($latestMarketAssignment, 'market_assignment', 'market_assignment.id_inmueble', '=', 'i.codigo')
                 ->leftJoin('wp_jet_cct_inmuebles_destacados as d', 'd._ID', '=', 'market_assignment.latest_id')
@@ -927,7 +1011,7 @@ class WordPressHighlightService
                 ->where('i.estado', 'Publico')
                 ->where('i.'.$market['property_column'], 'Si')
                 ->selectRaw("COALESCE(NULLIF(TRIM(d.id_empleado), ''), NULLIF(TRIM(i.id_funcionario), '')) as quota_employee_id, COUNT(*) as aggregate")
-                ->groupBy($quotaHolder)
+                ->groupBy($quotaHolder))
                 ->get()
                 ->each(function (stdClass $row) use (&$usage, $key): void {
                     $usage[(string) $row->quota_employee_id][$key]['used'] = (int) $row->aggregate;
@@ -985,6 +1069,7 @@ class WordPressHighlightService
                 'available' => $available,
                 'unassigned' => max(0, (int) ($limits[$key] ?? 0) - (int) ($assigned[$key] ?? 0)),
                 'overcommitted' => $overcommitted,
+                'note' => HighlightPeriod::note($key, now()->timestamp),
             ];
         }
 
