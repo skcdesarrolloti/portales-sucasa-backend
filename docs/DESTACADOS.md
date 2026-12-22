@@ -15,7 +15,7 @@ gasta cupo contratado.
 |---|---|---|
 | `FINCARAIZ_HIGHLIGHTS_AUTO` | `false` | Enciende la tarea |
 | `FINCARAIZ_HIGHLIGHTS_LIMIT` | `10` | Máximo por corrida |
-| `FINCARAIZ_SILVER_AS_TURBO` | `false` | Si el contrato no trae Silver, usa «Asciende tu anuncio» para las solicitudes Silver |
+| `FINCARAIZ_SILVER_AS_TURBO` | `true` | El «Silver» interno es «Asciende tu anuncio»: el contrato no trae Silver y los dos tienen 56 cupos |
 
 ## Reglas
 
@@ -30,3 +30,14 @@ gasta cupo contratado.
 
 - Finca Raíz (contrato 1.0.0) no documenta cómo **quitar** un producto. Liberar el cupo en el dashboard no lo retira del portal.
 - Ciencuadras no ofrece destacados por API. Proppit solo los que ya envía `isBoosted`.
+
+## Cuánto duran y cuándo se renuevan (visto en la oficina virtual el 22-dic-2026)
+
+| Interno | En Finca Raíz | Cupos al mes | Límite interno | Dura |
+|---|---|---|---|---|
+| Silver | Asciende tu anuncio | 56 | 56 | 24 horas |
+| Gold | Gold | 28 | 27 | 30 días |
+| Black | Black | 28 | 25 | 30 días |
+
+- Los cupos se renuevan el 29 de cada mes y los que no se usaron se pierden.
+- El dashboard comercial **no vence** los destacados: la marca sigue en «Si» y ocupa el cupo de quien lo pidió hasta que alguien la libera.

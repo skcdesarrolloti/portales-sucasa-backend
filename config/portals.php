@@ -50,8 +50,8 @@ return [
         'highlights' => [
             'auto' => env('FINCARAIZ_HIGHLIGHTS_AUTO', false),
             'limit' => env('FINCARAIZ_HIGHLIGHTS_LIMIT', 10),
-            // El plan actual no tiene Silver. Con true, un «Silver» interno se activa como «Asciende tu anuncio».
-            'silver_as_turbo' => env('FINCARAIZ_SILVER_AS_TURBO', false),
+            // El plan no trae Silver: el «Silver» interno (56 cupos) es «Asciende tu anuncio» (56 contratados, dura 24 horas).
+            'silver_as_turbo' => env('FINCARAIZ_SILVER_AS_TURBO', true),
         ],
     ],
 
