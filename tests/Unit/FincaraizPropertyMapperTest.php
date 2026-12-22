@@ -40,6 +40,13 @@ class FincaraizPropertyMapperTest extends TestCase
         $this->assertSame('draft', $mapper->exposedLocalStatus('En borrador'));
     }
 
+    public function test_hotels_are_published_as_buildings(): void
+    {
+        $type = new \ReflectionMethod(FincaraizPropertyMapper::class, 'propertyType');
+        $this->assertSame('building', $type->invoke(new FincaraizPropertyMapper, 'Hotel'));
+        $this->assertSame('', $type->invoke(new FincaraizPropertyMapper, 'Castillo'));
+    }
+
     public function test_wordpress_lookup_normalizes_whitespace_in_property_codes(): void
     {
         config()->set('sources.properties', 'wordpress');

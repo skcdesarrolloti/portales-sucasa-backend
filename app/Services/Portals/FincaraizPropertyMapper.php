@@ -428,6 +428,8 @@ class FincaraizPropertyMapper
             'habitacion' => 'room',
             'consultorio' => 'consulting-room',
             'edificio' => 'building',
+            // Fincaraíz no tiene tipo hotel; en Ciencuadras también salen como edificio.
+            'hotel' => 'building',
             'cabana' => 'cabin',
             'casa-campestre' => 'country-house',
             'apartaestudio' => 'studio',

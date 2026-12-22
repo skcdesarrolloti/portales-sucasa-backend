@@ -48,7 +48,9 @@ class PortalSyncPolicy
         }
         $transient = collect(['timeout', 'timed out', '429', '500', '502', '503', '504',
             'no quota', 'no_quota', 'task_expired', 'sellandrentnotsupported', 'property is deleted', 'listing_deleted',
-            'portal_missing', 'portal_hidden', 'ad not found', 'listing not found'])
+            'portal_missing', 'portal_hidden', 'ad not found', 'listing not found',
+            // Ciencuadras: no pudo descargar las fotos, o se actualizó con un código que no era el del anuncio.
+            'no se pudieron cargar las fotos', 'desea actualizar no existe'])
             ->contains(fn ($text) => str_contains($error, $text));
         // Los datos incompletos se revisan aquí mismo, sin llamar al portal: basta con volver a mirarlos una vez al día.
         if (data_get($sync->last_response, 'validation_errors')) {
