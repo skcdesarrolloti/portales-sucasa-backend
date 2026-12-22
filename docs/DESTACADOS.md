@@ -15,7 +15,7 @@ gasta cupo contratado.
 |---|---|---|
 | `FINCARAIZ_HIGHLIGHTS_AUTO` | `false` | Enciende la tarea |
 | `FINCARAIZ_HIGHLIGHTS_LIMIT` | `10` | Máximo por corrida |
-| `FINCARAIZ_SILVER_AS_TURBO` | `true` | El «Silver» interno es «Asciende tu anuncio»: el contrato no trae Silver y los dos tienen 56 cupos |
+| `FINCARAIZ_SILVER_AS_TURBO` | `true` | La columna `finca_raiz_silver` guarda «Asciende tu anuncio»: el contrato no trae «Destacado Silver», que es otro producto |
 
 ## Reglas
 
@@ -60,14 +60,14 @@ Si no logra leer la lista completa, no cambia nada. Corre cada hora cuando `PROP
 Las reglas están en `app/Services/HighlightPeriod.php` y, iguales, en el dashboard comercial (`CommercialHighlightPeriod`).
 Si cambia un plan, se cambian en los dos.
 
-| Interno | En el portal | Contratado | Se renueva | Dura |
+| Cupo (como se llama en el portal) | Columna en la base | Contratado | Se renueva | Dura |
 |---|---|---|---|---|
-| Finca Raíz Silver | Asciende tu anuncio | 56 al mes | El 29 | 24 horas |
-| Finca Raíz Gold | Gold | 28 al mes | El 29 | 30 días |
-| Finca Raíz Black | Black | 28 al mes | El 29 | 30 días |
-| Ciencuadras Ascendido | Ascendidos | 180 por 3 meses (60 al mes) | El 4 | 1 día |
-| Ciencuadras Destacado | Destacados | 180 por 3 meses (60 al mes) | El 4 | 1 mes |
-| Proppit | Superdestacado | 200 a la vez | No aplica | No vence |
+| Finca Raíz · Asciende tu anuncio | `finca_raiz_silver` | 56 al mes | El 29 | 24 horas |
+| Finca Raíz · Destacado Gold | `finca_raiz_gold` | 28 al mes | El 29 | 30 días |
+| Finca Raíz · Destacado Black | `finca_raiz_black` | 28 al mes | El 29 | 30 días |
+| Ciencuadras · Ascendido | `ciencuadras_ascendidos` | 180 por 3 meses (60 al mes) | El 4 | 1 día |
+| Ciencuadras · Destacado | `ciencuadras_destacados` | 180 por 3 meses (60 al mes) | El 4 | 1 mes |
+| Proppit · Superdestacado | `proppit_promocionados` | 200 a la vez | No aplica | No vence |
 
 - **Finca Raíz y Ciencuadras:** cada activación gasta un cupo del mes, aunque el destacado termine o se quite antes. «Usados» son las
   activaciones registradas desde la última renovación. En Finca Raíz lo que no se usa se pierde. En Ciencuadras el reparto por mes es

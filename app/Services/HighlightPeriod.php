@@ -9,31 +9,24 @@ namespace App\Services;
  *    destacado termine o se quite antes, y lo que no se usa se pierde.
  *  - Sin `renews`, son cupos a la vez: el destacado sigue hasta que se quita y ahí el cupo vuelve a quedar libre.
  *  - `days`: cuánto dura el destacado en el portal (null = no vence).
- *  - `product`: cómo se llama en el portal, cuando no se llama igual que aquí.
  */
 final class HighlightPeriod
 {
     private const TIMEZONE = 'America/Bogota';
     /** Ciencuadras vende el plan por 3 meses (180 de cada uno) desde el día 4: aquí se reparte por mes. */
     public const RULES = [
-        'finca_raiz_silver' => ['days' => 1, 'renews' => 29, 'product' => 'Asciende tu anuncio'],
-        'finca_raiz_gold' => ['days' => 30, 'renews' => 29, 'product' => ''],
-        'finca_raiz_black' => ['days' => 30, 'renews' => 29, 'product' => ''],
-        'ciencuadras_ascendidos' => ['days' => 1, 'renews' => 4, 'product' => ''],
-        'ciencuadras_destacados' => ['days' => 30, 'renews' => 4, 'product' => ''],
-        'proppit_promocionados' => ['days' => null, 'renews' => null, 'product' => 'Superdestacado'],
+        'finca_raiz_silver' => ['days' => 1, 'renews' => 29],
+        'finca_raiz_gold' => ['days' => 30, 'renews' => 29],
+        'finca_raiz_black' => ['days' => 30, 'renews' => 29],
+        'ciencuadras_ascendidos' => ['days' => 1, 'renews' => 4],
+        'ciencuadras_destacados' => ['days' => 30, 'renews' => 4],
+        'proppit_promocionados' => ['days' => null, 'renews' => null],
     ];
 
     /** Días que dura el destacado en el portal; null si no vence. */
     public static function days(string $portal): ?int
     {
         return self::RULES[$portal]['days'] ?? null;
-    }
-
-    /** Nombre del producto en el portal, si no es el mismo de aquí. */
-    public static function product(string $portal): string
-    {
-        return self::RULES[$portal]['product'] ?? '';
     }
 
     /** Cuándo empezó el mes del plan (medianoche de Colombia); null si los cupos son a la vez. */
@@ -71,9 +64,8 @@ final class HighlightPeriod
         if (!isset(self::RULES[$portal])) {
             return '';
         }
-        $product = self::product($portal) !== '' ? 'En el portal es «' . self::product($portal) . '». ' : '';
         $renewal = self::renewal($portal, $now);
-        return $product . ($renewal === null
+        return ($renewal === null
             ? 'No vence: el cupo vuelve al liberarlo.'
             : 'Dura ' . self::duration($portal) . '. Cupos del mes: se renuevan el ' . self::day($renewal) . '.');
     }

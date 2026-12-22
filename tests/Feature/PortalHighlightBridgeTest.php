@@ -246,7 +246,7 @@ class PortalHighlightBridgeTest extends TestCase
     public function test_silver_only_uses_asciende_when_it_is_allowed(): void
     {
         $this->request('10', 'finca_raiz_silver');
-        $this->artisan('portals:highlights')->expectsOutputToContain('El contrato no incluye Finca Raíz Silver')->assertSuccessful();
+        $this->artisan('portals:highlights')->expectsOutputToContain('El contrato no incluye Finca Raíz · Asciende tu anuncio')->assertSuccessful();
         $this->assertSame([], $this->sent);
         config(['portals.fincaraiz.highlights.silver_as_turbo' => true]);
         $this->artisan('portals:highlights')->assertSuccessful();

@@ -263,7 +263,7 @@ class WordPressHighlightServiceTest extends TestCase
         $this->travelTo(Carbon::parse('2026-12-22 08:00', 'America/Bogota'));
         $this->activate('200', 'finca_raiz_gold', '2026-11-19 15:00');
         $this->activate('300', 'ciencuadras_destacados', '2026-12-10 15:00');
-        $this->artisan('highlights:expire', ['--dry-run' => true])->expectsOutputToContain('200: Finca Raíz Gold terminó el 19/12/2026')->assertSuccessful();
+        $this->artisan('highlights:expire', ['--dry-run' => true])->expectsOutputToContain('200: Finca Raíz · Destacado Gold terminó el 19/12/2026')->assertSuccessful();
         $this->assertSame('Si', DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->where('codigo', '200')->value('finca_raiz_gold'));
 
         $this->artisan('highlights:expire')->expectsOutputToContain('Destacados terminados: 1.')->assertSuccessful();
@@ -272,11 +272,11 @@ class WordPressHighlightServiceTest extends TestCase
         $this->assertSame('Si', $rows['300']->ciencuadras_destacado);
         $this->assertSame('Si', $rows['100']->mercado_libre_destacado);
         $log = DB::connection('wordpress')->table('wp_jet_cct_historial_del_inmueble')->sole();
-        $this->assertSame(['200', '20', 'Terminó el destacado en Finca Raíz Gold: dura 30 días y se cumplieron el 19/12/2026.'], [$log->id_inmueble, $log->id_empleado, $log->observacion]);
+        $this->assertSame(['200', '20', 'Terminó el destacado en Finca Raíz · Destacado Gold: dura 30 días y se cumplieron el 19/12/2026.'], [$log->id_inmueble, $log->id_empleado, $log->observacion]);
         $this->artisan('highlights:expire')->expectsOutputToContain('Destacados terminados: 0.');
 
         $released = (new WordPressHighlightService)->release('300', new User(['name' => 'Ana', 'legacy_employee_id' => '7']));
-        $this->assertStringContainsString('El cupo ya se gastó al activarlo y vuelve cuando se renueve el plan: Ciencuadras Destacado (04/01/2027)', $released['message']);
+        $this->assertStringContainsString('El cupo ya se gastó al activarlo y vuelve cuando se renueve el plan: Ciencuadras · Destacado (04/01/2027)', $released['message']);
     }
 
     public function test_the_rules_match_the_commercial_dashboard(): void

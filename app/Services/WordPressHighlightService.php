@@ -22,32 +22,32 @@ class WordPressHighlightService
             'history_column' => 'mercado_libre_destacados',
         ],
         'proppit_promocionados' => [
-            'label' => 'Proppit',
+            'label' => 'Proppit · Superdestacado',
             'property_column' => 'proppit_promocionado',
             'history_column' => 'proppit_promocionados',
         ],
         'ciencuadras_ascendidos' => [
-            'label' => 'Ciencuadras Ascendido',
+            'label' => 'Ciencuadras · Ascendido',
             'property_column' => 'ciencuadras_ascendido',
             'history_column' => 'ciencuadras_ascendidos',
         ],
         'ciencuadras_destacados' => [
-            'label' => 'Ciencuadras Destacado',
+            'label' => 'Ciencuadras · Destacado',
             'property_column' => 'ciencuadras_destacado',
             'history_column' => 'ciencuadras_destacados',
         ],
         'finca_raiz_silver' => [
-            'label' => 'Finca Raíz Silver',
+            'label' => 'Finca Raíz · Asciende tu anuncio',
             'property_column' => 'finca_raiz_silver',
             'history_column' => 'finca_raiz_silver',
         ],
         'finca_raiz_gold' => [
-            'label' => 'Finca Raíz Gold',
+            'label' => 'Finca Raíz · Destacado Gold',
             'property_column' => 'finca_raiz_gold',
             'history_column' => 'finca_raiz_gold',
         ],
         'finca_raiz_black' => [
-            'label' => 'Finca Raíz Black',
+            'label' => 'Finca Raíz · Destacado Black',
             'property_column' => 'finca_raiz_black',
             'history_column' => 'finca_raiz_black',
         ],
