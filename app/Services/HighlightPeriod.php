@@ -29,6 +29,12 @@ final class HighlightPeriod
         return self::RULES[$portal]['days'] ?? null;
     }
 
+    /** Cupos a la vez: el destacado no vence y el cupo vuelve al quitarlo del portal. */
+    public static function isSimultaneous(string $portal): bool
+    {
+        return isset(self::RULES[$portal]) && self::days($portal) === null;
+    }
+
     /** Cuándo empezó el mes del plan (medianoche de Colombia); null si los cupos son a la vez. */
     public static function start(string $portal, int $now): ?int
     {

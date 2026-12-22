@@ -77,6 +77,8 @@ class WordPressHighlightServiceTest extends TestCase
         Schema::connection('wordpress')->create('wp_skc_destacado_solicitudes', function (Blueprint $table): void {
             $table->id();
             $table->string('codigo_inmueble');
+            $table->unsignedBigInteger('inmueble_id')->nullable();
+            $table->string('quota_consumida')->nullable();
             $table->string('portal');
             $table->string('estado');
             $table->string('solicitado_por_id')->nullable();
@@ -398,6 +400,15 @@ class WordPressHighlightServiceTest extends TestCase
         $this->assertSame('Si', $property->mercado_libre_destacado);
         $this->assertSame('No', $property->proppit_promocionado);
         $this->assertSame('Si', $property->destacado);
+
+        // En Proppit sigue destacado: el cupo no vuelve hasta que se confirma que se quitó allá.
+        $row = $service->toRemove('proppit_promocionados')->first();
+        $this->assertSame(['100', '10'], [$row->codigo_inmueble, $row->solicitado_por_id]);
+        $used = fn (): int => $service->quotas([])['summary']['markets']['proppit_promocionados']['used'];
+        $before = $used();
+        $service->markRemoved((int) $row->id, $actor);
+        $this->assertSame($before - 1, $used(), 'Al confirmarlo vuelve exactamente un cupo.');
+        $this->assertCount(0, $service->toRemove('proppit_promocionados'));
     }
 
     public function test_it_queues_owner_and_employee_emails_after_confirming_a_highlight(): void

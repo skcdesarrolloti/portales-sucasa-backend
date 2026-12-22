@@ -61,6 +61,17 @@ class SyncProppitHighlights extends Command
             $this->line($code.': '.($problem ?? 'ya está superdestacado; se cierra la solicitud.'));
         }
 
+        // Por retirar: si el portal ya no lo muestra, vuelve el cupo.
+        foreach ($live === [] ? [] : $highlights->toRemove(self::MARKET) as $row) {
+            if (isset($live[(string) $row->codigo_inmueble])) {
+                continue;
+            }
+            if (! $dryRun) {
+                $highlights->markRemoved((int) $row->id, $system);
+            }
+            $this->line("{$row->codigo_inmueble}: ya se retiró de Proppit; vuelve el cupo.");
+        }
+
         // Una lista vacía es más probable que sea un fallo que un portal sin ninguno: no se libera nada.
         foreach ($live === [] ? [] : $this->marked() as $row) {
             if (isset($live[$row->codigo])) {
@@ -73,7 +84,7 @@ class SyncProppitHighlights extends Command
             }
             try {
                 if (! $dryRun) {
-                    $highlights->release((string) $row->codigo, $system, self::MARKET);
+                    $highlights->release((string) $row->codigo, $system, self::MARKET, true);
                 }
                 $released++;
                 $this->line("{$row->codigo}: ya no está superdestacado en Proppit; se libera el cupo.");

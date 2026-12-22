@@ -24,6 +24,9 @@ class PortalContractsTest extends TestCase
                 $table->string($column)->nullable();
             }
         });
+        Schema::connection('wordpress')->create('wp_skc_destacado_solicitudes', function (Blueprint $table): void {
+            $table->id(); $table->string('codigo_inmueble'); $table->string('portal'); $table->string('estado'); $table->string('solicitado_por_id')->nullable();
+        });
         Schema::connection('wordpress')->create('wp_jet_cct_inmuebles_destacados', function (Blueprint $table): void {
             $table->integer('fecha');
             foreach (array_column(WordPressHighlightService::MARKETS, 'history_column') as $column) {
@@ -103,12 +106,14 @@ class PortalContractsTest extends TestCase
         DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->insert([
             ['codigo' => '1', 'estado' => 'Publico', 'proppit_promocionado' => 'Si'], ['codigo' => '1', 'estado' => 'Publico', 'proppit_promocionado' => 'Si'],
             ['codigo' => '2', 'estado' => 'Arrendado', 'proppit_promocionado' => 'Si'],
+            ['codigo' => '3', 'estado' => 'Publico', 'proppit_promocionado' => 'No'],
         ]);
+        DB::connection('wordpress')->table('wp_skc_destacado_solicitudes')->insert(['codigo_inmueble' => '3', 'portal' => 'proppit_promocionados', 'estado' => 'por_retirar']);
         $contracts = app(PortalContracts::class);
         $row = $contracts->save($this->contract('proppit', [
             ['product' => 'proppit_promocionados', 'quantity' => 200, 'cycle' => 'simultaneous'], ['product' => 'proppit_destacadas', 'quantity' => 800, 'cycle' => 'simultaneous'],
         ], ['starts_on' => '2026-01-10', 'ends_on' => '2026-12-30']), 'Roy');
-        $this->assertSame([1, null, null], [$row['usage'][0]['used'], $row['usage'][1]['used'], $row['usage'][1]['percent']]);
+        $this->assertSame([2, null, null], [$row['usage'][0]['used'], $row['usage'][1]['used'], $row['usage'][1]['percent']]);
         $this->assertSame('expiring', $row['status']);
         $this->assertTrue($contracts->archive($row['id'], 'Roy'));
         $this->assertSame([], $contracts->list());

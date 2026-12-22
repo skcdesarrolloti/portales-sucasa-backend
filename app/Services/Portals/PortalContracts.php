@@ -242,6 +242,8 @@ class PortalContracts
         }
         if ($item['cycle'] === 'simultaneous') {
             $active = DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->where('estado', 'Publico')->where($market['property_column'], 'Si')->distinct()->count('codigo');
+            // Lo liberado aquí que falta quitar allá sigue ocupando el cupo.
+            $active += app(WordPressHighlightService::class)->toRemove($product)->count();
 
             return [$active, 'registered', now()->toIso8601String()];
         }

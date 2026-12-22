@@ -89,13 +89,17 @@ class WordPressHighlightService
         ];
     }
 
-    public function release(string $code, User $actor, ?string $portal = null): array
+    /** Liberado aquí pero todavía destacado en el portal: ocupa el cupo hasta confirmarlo en el dashboard comercial (Por retirar). */
+    public const TO_REMOVE = 'por_retirar';
+
+    /** $leftPortal: ya se sabe que en el portal no está. */
+    public function release(string $code, User $actor, ?string $portal = null, bool $leftPortal = false): array
     {
         if ($portal !== null && ! isset(self::MARKETS[$portal])) {
             throw new OutOfBoundsException('El mercado de destacado indicado no es válido.');
         }
 
-        return DB::connection('wordpress')->transaction(function () use ($code, $actor, $portal): array {
+        return DB::connection('wordpress')->transaction(function () use ($code, $actor, $portal, $leftPortal): array {
             $property = DB::connection('wordpress')
                 ->table('wp_jet_cct_inmuebles')
                 ->where(function (Builder $query) use ($code): void {
@@ -142,6 +146,12 @@ class WordPressHighlightService
                 ->where('_ID', $property->_ID)
                 ->update($updates);
 
+            foreach ($leftPortal ? [] : $releasedKeys as $key) {
+                if (HighlightPeriod::isSimultaneous($key)) {
+                    $this->leaveToRemove($property, $propertyCode, $key, $actor->name ?: 'Funcionario');
+                }
+            }
+
             $employeeId = (string) ($actor->legacy_employee_id ?: $actor->id);
             DB::connection('wordpress')->table('wp_jet_cct_historial_del_inmueble')->insert([
                 'fecha' => time(),
@@ -162,10 +172,39 @@ class WordPressHighlightService
                 'code' => $propertyCode,
                 'released_markets' => $releasedMarkets,
                 'remaining_markets' => $remainingMarkets,
-                'message' => $spent === '' ? 'Cupo liberado correctamente. El historial se conservó.'
+                'message' => $spent === '' ? ($leftPortal ? 'Cupo liberado correctamente. El historial se conservó.' : 'Destacado liberado. Quítalo en el portal y confírmalo en el dashboard comercial (Por activar › Por retirar): ahí vuelve el cupo.')
                     : "Destacado liberado. El cupo ya se gastó al activarlo y vuelve cuando se renueve el plan: {$spent}.",
             ];
         });
+    }
+
+    private function leaveToRemove(stdClass $property, string $code, string $market, string $releasedBy): void
+    {
+        $wp = DB::connection('wordpress');
+        if ($wp->table('wp_skc_destacado_solicitudes')->where(['codigo_inmueble' => $code, 'portal' => $market, 'estado' => self::TO_REMOVE])->exists()) {
+            return;
+        }
+        $last = $wp->table('wp_jet_cct_inmuebles_destacados')->where('id_inmueble', $code)->where(self::MARKETS[$market]['history_column'], 'Si')->orderByDesc('_ID')->first();
+        $wp->table('wp_skc_destacado_solicitudes')->insert([
+            'codigo_inmueble' => $code, 'inmueble_id' => (int) $property->_ID, 'portal' => $market, 'razon' => mb_substr('Lo liberó '.$releasedBy, 0, 180),
+            'oportunidad' => 'No', 'negociable' => 'No', 'estado' => self::TO_REMOVE,
+            'solicitado_por_id' => trim((string) ($last->id_empleado ?? '')) ?: trim((string) ($property->id_funcionario ?? '')),
+            'solicitado_por_nombre' => trim((string) ($last->empleado ?? '')) ?: 'Funcionario', 'quota_consumida' => 'No', 'requested_at' => now(),
+        ]);
+    }
+
+    /** Por retirar de un mercado, de inmuebles todavía públicos: quien dejó de estarlo sale solo del portal. */
+    public function toRemove(string $market): Collection
+    {
+        return DB::connection('wordpress')->table('wp_skc_destacado_solicitudes as s')->join('wp_jet_cct_inmuebles as i', 'i.codigo', '=', 's.codigo_inmueble')
+            ->where(['s.portal' => $market, 's.estado' => self::TO_REMOVE, 'i.estado' => 'Publico'])->get(['s.id', 's.codigo_inmueble', 's.solicitado_por_id'])->unique('codigo_inmueble')->values();
+    }
+
+    /** El portal ya no lo muestra destacado: vuelve el cupo. */
+    public function markRemoved(int $id, User $actor): void
+    {
+        DB::connection('wordpress')->table('wp_skc_destacado_solicitudes')->where(['id' => $id, 'estado' => self::TO_REMOVE])
+            ->update(['estado' => 'retirado', 'completado_por_nombre' => $actor->name, 'completed_at' => now()]);
     }
 
     /**
@@ -1016,6 +1055,12 @@ class WordPressHighlightService
                 ->each(function (stdClass $row) use (&$usage, $key): void {
                     $usage[(string) $row->quota_employee_id][$key]['used'] = (int) $row->aggregate;
                 });
+            // Lo liberado que sigue en el portal todavía usa el cupo.
+            foreach (HighlightPeriod::isSimultaneous($key) ? $this->toRemove($key)->countBy('solicitado_por_id') : [] as $holder => $total) {
+                if (in_array((string) $holder, $employeeIds, true)) {
+                    $usage[(string) $holder][$key]['used'] = (int) ($usage[(string) $holder][$key]['used'] ?? 0) + $total;
+                }
+            }
 
             DB::connection('wordpress')
                 ->table('wp_skc_destacado_solicitudes as s')
