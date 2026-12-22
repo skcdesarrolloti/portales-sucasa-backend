@@ -9,6 +9,7 @@ use App\Models\PropertySyncStatus;
 use App\Services\Portals\CiencuadrasClient;
 use App\Services\Portals\CiencuadrasActiveProperties;
 use App\Services\Portals\CiencuadrasPropertyMapper;
+use App\Services\Portals\PortalWorkQueue;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
@@ -239,6 +240,19 @@ class AutoSyncCiencuadras extends Command
             }
         }
 
+        // Sin ficha no hay datos para pedir el retiro por la API: se avisa para que alguien lo haga a mano.
+        foreach ($dryRun ? [] : PortalWorkQueue::missing($integration->id, (string) config('portals.ciencuadras.environment'), $codes) as $item) {
+            $state = $activeProperties->inspectSourceCodes([$item->code], $credential)->get($item->code);
+            if (CiencuadrasActiveProperties::withdrawalResult($state)['withdrawal_confirmed']) {
+                $item->sync->update(['sync_status' => 'paused', 'last_error' => null]);
+
+                continue;
+            }
+            $item->sync->update(['sync_status' => 'error',
+                'last_error' => "La ficha ya no existe en WordPress y el anuncio {$item->sync->external_id} puede seguir publicado. Desactívalo en la zona privada de Ciencuadras."]);
+            $this->warn("{$item->code}: sin ficha en WordPress; requiere retiro manual.");
+        }
+
         if ($codes->isEmpty() && $totalRows > 0) {
             $nextOffset = ($scanOffset + $scanned) % $totalRows;
             if (! $dryRun) {
@@ -261,17 +275,13 @@ class AutoSyncCiencuadras extends Command
         $current = $sync?->sync_status;
 
         if ($this->isPending($sync)) {
-            // Un retiro sin confirmar no puede quedar esperando para siempre con el anuncio visible.
-            $stuckWithdrawal = ! $isPublic && data_get($sync->last_response, 'target_status') === 'I'
-                && $sync->last_attempt_at?->lte(now()->subHours(6));
+            $target = data_get($sync->last_response, 'target_status');
+            $wants = $isPublic ? 'A' : 'I';
+            // Si el inmueble cambió de estado mientras se esperaba la respuesta, lo pendiente ya no sirve.
+            // Un retiro sin confirmar se repite a las 6 horas; una publicación sin respuesta, al día siguiente.
+            $hours = in_array($target, ['A', 'I'], true) && $target !== $wants ? 1 : ($isPublic ? 24 : 6);
 
-            if ($stuckWithdrawal) {
-                return ['pause', 'I'];
-            }
-            // Ciencuadras olvida las solicitudes viejas: pasado un día sin respuesta se envía otra vez.
-            $lostRequest = $isPublic && $sync->last_attempt_at?->lte(now()->subDay());
-
-            return $lostRequest ? ['publish', 'A'] : null;
+            return $sync->last_attempt_at?->lte(now()->subHours($hours)) ? [$isPublic ? 'publish' : 'pause', $wants] : null;
         }
 
         if ($isPublic) {

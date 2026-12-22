@@ -369,12 +369,12 @@ class PortalCatalogAuditService
         }
 
         $references = $this->registryReferences($integration, 'production');
-        $responses = $this->proppit->getAds($references->keys()->all(), $token, 10);
+        $responses = $this->proppit->getAds($references->keys()->all(), $token, 10, $this->proppit->knownIds($integration->id));
         $activeReferences = collect($responses)
-            ->filter(fn (array $response) => ($response['ok'] ?? false) && $this->remoteRecordIsActive($response['data'] ?? []))
+            ->filter(fn (array $response) => ProppitClient::visibility($response) === 'published')
             ->keys();
         $remoteCodes = $activeReferences->map(fn (string $reference) => $references->get($reference))->filter()->unique()->values();
-        $failed = collect($responses)->filter(fn (array $response) => ! ($response['ok'] ?? false))->count();
+        $failed = collect($responses)->filter(fn (array $response) => ProppitClient::visibility($response) === 'unknown')->count();
 
         return $this->comparisonResult(
             $integration,
@@ -571,20 +571,6 @@ class PortalCatalogAuditService
         return is_scalar($code) && trim((string) $code) !== ''
             ? trim((string) $code)
             : null;
-    }
-
-    protected function remoteRecordIsActive(array $data): bool
-    {
-        $record = data_get($data, 'data', $data);
-        if (! is_array($record)) {
-            return true;
-        }
-        if (array_key_exists('active', $record) && $record['active'] === false) {
-            return false;
-        }
-        $status = strtolower(trim((string) ($record['status'] ?? '')));
-
-        return ! in_array($status, ['inactive', 'paused', 'deleted', 'closed', 'disabled'], true);
     }
 
     protected function normalizeCodes(Collection $codes): Collection

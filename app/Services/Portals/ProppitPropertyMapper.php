@@ -48,7 +48,8 @@ class ProppitPropertyMapper
     {
         $description = $this->text(($row->descripcion ?? null) ?: $row->datos_adicionales ?: $row->punto_referencia);
         $title = $this->propertyName($row);
-        $area = (float) ($this->number($row->area_construida) ?? $this->number($row->area_terreno) ?? 0);
+        // Los lotes llegan con «0» o «000» en el área construida: vale la primera que sea mayor que cero.
+        $area = (float) ($this->number($row->area_construida ?? null) ?: $this->number($row->area_terreno ?? null) ?: 0);
         $pictures = collect($this->media($row))->map(fn (string $url) => ['url' => $url])->values()->all();
         $videos = collect($this->videos($row))->map(fn (string $url) => ['url' => $url])->values()->all();
         $operations = $this->operations($row);
@@ -255,9 +256,17 @@ class ProppitPropertyMapper
             return $payload;
         }
 
-        $payload['isBoosted'] = true;
+        // Proppit acepta los destacados que exceden el plan, pero deja esos anuncios sin publicar.
+        $payload['isBoosted'] = ! $this->boostedPlanIsFull();
 
         return $payload;
+    }
+
+    protected function boostedPlanIsFull(): bool
+    {
+        return Schema::hasTable('portal_catalog_listings')
+            && DB::table('portal_catalog_listings')->where(['portal' => 'proppit', 'active' => 1, 'boosted' => 1])->count()
+                >= max(1, (int) config('portals.proppit.boosted_plan_limit', 800));
     }
 
     protected function weeklyBoostedCodes(int $limit): array

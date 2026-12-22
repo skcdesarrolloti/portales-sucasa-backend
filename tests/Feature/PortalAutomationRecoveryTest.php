@@ -6,9 +6,10 @@ use App\Http\Controllers\Portal\FincaraizController;
 use App\Models\Integration;
 use App\Models\Property;
 use App\Models\PropertySyncStatus;
+use App\Services\Portals\PortalSyncPolicy;
+use App\Services\Portals\PortalWorkQueue;
 use App\Services\Portals\ProppitClient;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -43,30 +44,114 @@ class PortalAutomationRecoveryTest extends TestCase
         });
     }
 
-    public function test_proppit_rotates_until_older_properties_are_retired_and_dry_run_does_not_move_cursor(): void
+    private function row(string $code, string $state, ?string $modified = null): void
+    {
+        DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->insert(['codigo' => $code, 'estado' => $state, 'cct_status' => 'publish', 'cct_modified' => $modified]);
+    }
+
+    private function track(Integration $integration, string $code, string $state, array $extra = []): PropertySyncStatus
+    {
+        $property = Property::firstOrCreate(['code' => $code], ['title' => 'Casa']);
+
+        return PropertySyncStatus::create(['property_id' => $property->id, 'integration_id' => $integration->id,
+            'sync_status' => $state, 'external_id' => $code] + $extra);
+    }
+
+    public function test_proppit_withdraws_first_including_listings_whose_record_was_deleted(): void
     {
         config(['portals.proppit.auto_sync' => true]);
         $integration = Integration::create(['name' => 'Proppit', 'slug' => 'proppit']);
-        for ($i = 1; $i <= 5; $i++) {
-            $property = Property::create(['code' => (string) $i, 'title' => 'Casa']);
-            DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->insert([
-                'codigo' => (string) $i, 'estado' => 'Arrendado', 'cct_status' => 'publish',
-                'cct_modified' => '2026-01-0'.$i,
-            ]);
-            PropertySyncStatus::create(['property_id' => $property->id, 'integration_id' => $integration->id,
-                'sync_status' => 'synced', 'external_id' => (string) $i]);
+        // Treinta reintentos delante: antes ocupaban el turno y el retiro esperaba.
+        for ($i = 1; $i <= 30; $i++) {
+            $this->row("a{$i}", 'Publico', '2026-01-01');
+            $this->track($integration, "a{$i}", 'error', ['last_error' => 'Ad not found', 'last_attempt_at' => now()->subDays(3), 'attempts' => 1]);
         }
+        $this->row('z1', 'Arrendado');
+        $this->track($integration, 'z1', 'synced', ['last_response' => ['response' => ['data' => ['id' => '7ff0e6f9-1e52-4a69-b07b-45882e21b1bc']]]]);
+        $this->track($integration, 'z2', 'synced'); // ya no tiene ficha en WordPress
         $client = $this->createMock(ProppitClient::class);
-        $client->expects($this->exactly(3))->method('token')->willReturn(['ok' => true, 'data' => ['token' => 'test']]);
-        $client->expects($this->exactly(5))->method('deleteAd')->willReturn(['ok' => true]);
+        $client->expects($this->once())->method('token')->willReturn(['ok' => true, 'data' => ['token' => 'test']]);
+        $calls = [];
+        $client->method('deleteListing')->willReturnCallback(function (string $reference, string $token, ?string $id) use (&$calls) {
+            $calls[$reference] = $id;
+
+            return ['ok' => true];
+        });
+        $client->expects($this->never())->method('saveListing');
         $this->app->instance(ProppitClient::class, $client);
-        Cache::put('proppit.auto-sync-offset.production', 0);
-        $this->artisan('proppit:auto-sync', ['--limit' => 2, '--scan' => 2, '--dry-run' => true])->assertSuccessful();
-        $this->assertSame(0, Cache::get('proppit.auto-sync-offset.production'));
-        for ($i = 0; $i < 3; $i++) {
-            $this->artisan('proppit:auto-sync', ['--limit' => 2, '--scan' => 2])->assertSuccessful();
+
+        $this->artisan('proppit:auto-sync', ['--limit' => 2, '--dry-run' => true])->assertSuccessful();
+        $this->assertSame([], $calls);
+        $this->artisan('proppit:auto-sync', ['--limit' => 2])->assertSuccessful();
+        ksort($calls);
+        $this->assertSame(['z1' => '7ff0e6f9-1e52-4a69-b07b-45882e21b1bc', 'z2' => null], $calls);
+        $this->assertSame(2, PropertySyncStatus::where('sync_status', 'paused')->count());
+    }
+
+    public function test_a_wordpress_outage_does_not_withdraw_the_whole_catalog(): void
+    {
+        $integration = Integration::create(['name' => 'Proppit', 'slug' => 'proppit']);
+        for ($i = 1; $i <= 40; $i++) {
+            $this->track($integration, (string) $i, 'synced');
         }
-        $this->assertSame(5, PropertySyncStatus::where('sync_status', 'paused')->count());
+        $build = fn () => PortalWorkQueue::build($integration->id, 'production', collect(), fn ($row) => $row->estado === 'Publico' ? null : 'pause');
+        $this->assertCount(0, $build(), 'tabla vacía');
+        $this->row('1', 'Publico');
+        $this->assertCount(0, $build(), 'faltan demasiadas fichas');
+    }
+
+    public function test_proppit_only_says_published_when_the_listing_is_visible(): void
+    {
+        config(['portals.proppit.auto_sync' => true]);
+        $integration = Integration::create(['name' => 'Proppit', 'slug' => 'proppit']);
+        $syncs = [];
+        foreach (['visible' => 10, 'oculto' => 40, 'reciente' => 10, 'perdido' => 130, 'caido' => 130] as $code => $minutes) {
+            $this->row($code, 'Publico');
+            $syncs[$code] = $this->track($integration, $code, 'pending', ['attempts' => 5, 'last_attempt_at' => now()->subMinutes($minutes)]);
+        }
+        $body = fn (string $status) => ['ok' => true, 'status' => 200, 'data' => ['status' => $status]];
+        $client = $this->createMock(ProppitClient::class);
+        $client->method('token')->willReturn(['ok' => true, 'data' => ['token' => 'test']]);
+        $client->method('findListing')->willReturnCallback(fn (string $code) => ['visible' => $body('published'), 'oculto' => $body('unpublished'), 'reciente' => $body('unpublished'),
+            'perdido' => ['ok' => false, 'status' => 404, 'data' => ['body' => ['error' => 'Listing not found']]], 'caido' => ['ok' => false, 'status' => 500, 'data' => []]][$code]);
+        $this->app->instance(ProppitClient::class, $client);
+        $this->artisan('proppit:auto-sync')->assertSuccessful();
+
+        $this->assertSame(['synced', 'error', 'pending', 'error', 'pending'], array_values(array_map(fn ($sync) => $sync->fresh()->sync_status, $syncs)));
+        $this->assertStringContainsString('no lo muestra', $syncs['oculto']->fresh()->last_error);
+    }
+
+    public function test_a_failing_fincaraiz_withdrawal_waits_an_hour_and_is_recorded(): void
+    {
+        config(['portals.fincaraiz.auto_sync' => true, 'portals.fincaraiz.environment' => 'production']);
+        $integration = Integration::create(['name' => 'Fincaraíz', 'slug' => 'fincaraiz']);
+        $this->row('1', 'Vendido');
+        $sync = $this->track($integration, '1', 'synced');
+        $controller = $this->createMock(FincaraizController::class);
+        $controller->expects($this->exactly(2))->method('pause')->willThrowException(new \RuntimeException('sin conexión'));
+        $this->app->instance(FincaraizController::class, $controller);
+        $this->artisan('fincaraiz:auto-sync')->assertFailed();
+        $this->assertSame(['error', 'sin conexión'], [$sync->fresh()->sync_status, $sync->fresh()->last_error]);
+        $this->artisan('fincaraiz:auto-sync')->assertSuccessful();
+        $this->travel(61)->minutes();
+        $this->artisan('fincaraiz:auto-sync')->assertFailed();
+    }
+
+    public function test_a_listing_deleted_in_fincaraiz_counts_as_withdrawn_or_is_created_again(): void
+    {
+        config(['portals.fincaraiz.environment' => 'production']);
+        $integration = Integration::create(['name' => 'Fincaraíz', 'slug' => 'fincaraiz']);
+        $apply = new \ReflectionMethod(FincaraizController::class, 'applyTaskResult');
+        $controller = $this->app->make(FincaraizController::class);
+        $task = ['task' => ['id' => 't', 'status' => 'ERROR', 'messages' => ['listings' => [['error' => ['description' => 'Property is deleted', 'status_code' => 404]]]]]];
+        foreach (['pause' => 'paused', 'update' => 'error'] as $action => $expected) {
+            $sync = $this->track($integration, $action, 'pending', ['attempts' => 4000, 'last_response' => ['action' => $action]]);
+            $apply->invoke($controller, $sync->property, $task, $sync);
+            $fresh = $sync->fresh();
+            $this->assertSame([$expected, null, 0], [$fresh->sync_status, $fresh->external_id, $fresh->attempts]);
+        }
+        $this->travel(31)->minutes();
+        $this->assertTrue(PortalSyncPolicy::retryError((object) [], $fresh));
     }
 
     public function test_fincaraiz_pending_queue_cannot_consume_the_whole_run(): void
@@ -87,6 +172,6 @@ class PortalAutomationRecoveryTest extends TestCase
         $controller->expects($this->exactly(10))->method('verify')->willReturn(response()->json(['Datos' => ['ok' => true]]));
         $controller->expects($this->exactly(10))->method('publish')->willReturn(response()->json(['Datos' => ['ok' => true]]));
         $this->app->instance(FincaraizController::class, $controller);
-        $this->artisan('fincaraiz:auto-sync', ['--limit' => 20, '--scan' => 100])->assertSuccessful();
+        $this->artisan('fincaraiz:auto-sync', ['--limit' => 20])->assertSuccessful();
     }
 }

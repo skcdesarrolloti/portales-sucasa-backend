@@ -123,26 +123,26 @@ class PortalCatalogReader
         $references = $this->knownReferences($integration, 'proppit');
         $ids = $references->keys()->map(fn ($key) => (string) $key)->all();
         $listings = collect();
-        $missing = [];
+        [$missing, $hidden, $listingIds] = [[], [], []];
         $failed = 0;
-        foreach ($this->proppit->getAds($ids, $token, 8) as $reference => $response) {
+        foreach ($this->proppit->getAds($ids, $token, 8, $this->proppit->knownIds($integration->id)) as $reference => $response) {
             $reference = (string) $reference;
-            // El cliente responde ok aunque el portal devuelva un error: manda el código HTTP.
-            $status = (int) ($response['status'] ?? 0);
             $data = data_get($response, 'data.data', data_get($response, 'data'));
-            if (in_array($status, [404, 410], true)) {
+            $visibility = ProppitClient::visibility($response);
+            if (is_array($data) && is_string($data['id'] ?? null)) {
+                $listingIds[$reference] = $data['id'];
+            }
+            // «hidden» es un anuncio que Proppit conoce pero no muestra: para el público no está.
+            if (in_array($visibility, ['missing', 'hidden'], true)) {
                 $missing[] = $reference;
+                if ($visibility === 'hidden') {
+                    $hidden[] = $reference;
+                }
 
                 continue;
             }
-            if ($status < 200 || $status >= 300 || ! is_array($data) || ! is_array($data['operations'] ?? null)) {
+            if ($visibility !== 'published' || ! is_array($data['operations'] ?? null)) {
                 $failed++;
-
-                continue;
-            }
-            $state = strtolower((string) (is_scalar($data['status'] ?? null) ? $data['status'] : ''));
-            if (($data['active'] ?? null) === false || in_array($state, ['inactive', 'paused', 'deleted', 'closed', 'disabled'], true)) {
-                $missing[] = $reference;
 
                 continue;
             }
@@ -160,7 +160,7 @@ class PortalCatalogReader
             ]));
         }
 
-        return $this->result('references', $listings, $missing, $failed);
+        return $this->result('references', $listings, $missing, $failed) + ['hidden' => $hidden, 'ids' => $listingIds];
     }
 
     protected function mercadolibre(Integration $integration): array

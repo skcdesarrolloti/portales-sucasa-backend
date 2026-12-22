@@ -87,6 +87,10 @@ return [
         'location_visibility' => env('PROPPIT_LOCATION_VISIBILITY', 'approximate'),
         'boosted_weekly_limit' => env('PROPPIT_BOOSTED_WEEKLY_LIMIT', 1),
         'boost_new_listings' => env('PROPPIT_BOOST_NEW_LISTINGS', true),
+        // Destacados que incluye el plan contratado.
+        'boosted_plan_limit' => env('PROPPIT_BOOSTED_PLAN_LIMIT', 800),
+        // Rutas nuevas; si falta, se deduce de api_url. Las /ads se apagan el 10 de mayo de 2027.
+        'listings_url' => env('PROPPIT_LISTINGS_URL'),
         'boosted_refresh_limit' => env('PROPPIT_BOOSTED_REFRESH_LIMIT', 300),
         'auto_sync' => env('PROPPIT_AUTO_SYNC', false),
         'auto_sync_limit' => env('PROPPIT_AUTO_SYNC_LIMIT', 20),

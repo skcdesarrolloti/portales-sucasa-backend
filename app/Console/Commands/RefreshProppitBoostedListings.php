@@ -90,7 +90,7 @@ class RefreshProppitBoostedListings extends Command
                     continue;
                 }
 
-                $result = $client->updateAd((string) $status->external_id, $payload, $token);
+                $result = $client->saveListing($payload, $token, ProppitClient::listingId($status->last_response));
                 $status->update([
                     'sync_status' => ($result['ok'] ?? false) ? 'synced' : 'error',
                     'last_response' => $result,

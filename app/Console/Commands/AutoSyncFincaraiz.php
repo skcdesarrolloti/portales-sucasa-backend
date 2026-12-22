@@ -5,13 +5,12 @@ namespace App\Console\Commands;
 use App\Http\Controllers\Portal\FincaraizController;
 use App\Models\Integration;
 use App\Models\PortalCredential;
-use App\Models\Property;
 use App\Models\PropertySyncStatus;
+use App\Services\Portals\PortalWorkQueue;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use stdClass;
@@ -21,7 +20,6 @@ class AutoSyncFincaraiz extends Command
 {
     protected $signature = 'fincaraiz:auto-sync
         {--limit= : Cantidad máxima de acciones a ejecutar}
-        {--scan= : Cantidad máxima de inmuebles WP a revisar}
         {--code=* : Código(s) específicos a procesar}
         {--retry-errors : Reintenta inmuebles en error si siguen públicos}
         {--dry-run : Solo muestra qué haría, sin enviar a Fincaraíz}
@@ -53,7 +51,6 @@ class AutoSyncFincaraiz extends Command
 
         $limit = max(1, (int) ($this->option('limit')
             ?: data_get($credential?->data, 'auto_sync_limit', config('portals.fincaraiz.auto_sync_limit', 20))));
-        $scan = max($limit, (int) ($this->option('scan') ?: config('portals.fincaraiz.auto_sync_scan', 500)));
         $dryRun = (bool) $this->option('dry-run');
         $request = Request::create('/console/fincaraiz/auto-sync', 'POST');
         if ($credential?->user) {
@@ -133,7 +130,6 @@ class AutoSyncFincaraiz extends Command
                 $request,
                 $integration,
                 $limit,
-                $scan,
                 $dryRun,
                 $executed,
                 $summary
@@ -156,7 +152,6 @@ class AutoSyncFincaraiz extends Command
         Request $request,
         Integration $integration,
         int $limit,
-        int $scan,
         bool $dryRun,
         int $executed,
         array &$summary
@@ -166,65 +161,15 @@ class AutoSyncFincaraiz extends Command
             ->filter()
             ->unique()
             ->values();
-        $rowsQuery = DB::connection('wordpress')
-            ->table('wp_jet_cct_inmuebles')
-            ->select(['codigo', 'estado', 'fecha_actualizacion', 'cct_modified'])
-            ->where('cct_status', 'publish');
+        $retryErrors = (bool) $this->option('retry-errors');
+        $queue = PortalWorkQueue::build($integration->id, (string) config('portals.fincaraiz.environment'), $codes,
+            fn (object $row, ?PropertySyncStatus $sync) => $this->decision($row, $sync, $retryErrors));
 
-        $rotationKey = 'fincaraiz.auto-sync-offset.'.config('portals.fincaraiz.environment');
-        $scanOffset = 0;
-        $totalRows = 0;
-
-        if ($codes->isNotEmpty()) {
-            $rowsQuery->whereIn('codigo', $codes->all());
-        } else {
-            $totalRows = (clone $rowsQuery)->count();
-            $scanOffset = $totalRows > 0
-                ? ((int) Cache::get($rotationKey, 0)) % $totalRows
-                : 0;
-
-            $rowsQuery
-                ->orderBy('codigo')
-                ->orderByDesc('cct_modified')
-                ->offset($scanOffset)
-                ->limit($scan);
-        }
-
-        $rows = $rowsQuery->get();
-        $rowCodes = $rows->pluck('codigo')->map(fn ($code) => trim((string) $code))->filter()->unique();
-        $properties = Property::query()->whereIn('code', $rowCodes)->get()->keyBy('code');
-        $syncs = PropertySyncStatus::query()
-            ->whereIn('property_id', $properties->pluck('id'))
-            ->where('integration_id', $integration->id)
-            ->where('environment', config('portals.fincaraiz.environment'))
-            ->where('portal_variant', 'default')
-            ->get()
-            ->keyBy('property_id');
-
-        $scanned = 0;
-        $seenCodes = [];
-
-        foreach ($rows as $row) {
+        foreach ($queue as $item) {
             if ($executed >= $limit) {
                 break;
             }
-
-            $scanned++;
-
-            $code = trim((string) $row->codigo);
-            if (! $this->claimCatalogCode($code, $seenCodes)) {
-                $summary['skipped']++;
-
-                continue;
-            }
-            $property = $properties->get($code);
-            $sync = $property ? $syncs->get($property->id) : null;
-            $action = $this->decision($row, $sync, (bool) $this->option('retry-errors'));
-            if (! $action) {
-                $summary['skipped']++;
-
-                continue;
-            }
+            [$code, $action] = [$item->code, $item->action];
 
             $this->line("{$code}: {$action}");
             if ($dryRun) {
@@ -242,34 +187,9 @@ class AutoSyncFincaraiz extends Command
             $executed++;
         }
 
-        if ($codes->isEmpty() && $totalRows > 0) {
-            $nextOffset = $this->nextScanOffset($scanOffset, $scanned, $totalRows);
-            if (! $dryRun) {
-                Cache::put($rotationKey, $nextOffset, now()->addDay());
-            }
-            $cursorMessage = $dryRun
-                ? 'simulación; cursor sin cambios'
-                : "próxima corrida desde {$nextOffset}";
-            $this->line("Escaneo: {$scanned} de {$totalRows} inmuebles; {$cursorMessage}.");
-        }
+        $this->line('En cola: '.$queue->count().'.');
 
         return $executed;
-    }
-
-    protected function nextScanOffset(int $currentOffset, int $scanned, int $totalRows): int
-    {
-        return $totalRows > 0 ? ($currentOffset + $scanned) % $totalRows : 0;
-    }
-
-    protected function claimCatalogCode(string $code, array &$seenCodes): bool
-    {
-        if ($code === '' || isset($seenCodes[$code])) {
-            return false;
-        }
-
-        $seenCodes[$code] = true;
-
-        return true;
     }
 
     protected function decision(stdClass $row, ?PropertySyncStatus $sync, bool $retryErrors = false): ?string
@@ -300,7 +220,11 @@ class AutoSyncFincaraiz extends Command
                 : null;
         }
 
-        return $sync?->external_id && in_array($current, ['synced', 'error'], true) ? 'pause' : null;
+        // Un retiro rechazado se reintenta cada hora: en cada corrida le quitaba el turno a los demás.
+        $waiting = $current === 'error' && $sync->last_attempt_at?->gt(now()->subHour())
+            && data_get($sync->last_response, 'action') === 'pause';
+
+        return $sync?->external_id && in_array($current, ['synced', 'error'], true) && ! $waiting ? 'pause' : null;
     }
 
     protected function invoke(FincaraizController $controller, string $action, Request $request, string $code): bool
@@ -317,9 +241,20 @@ class AutoSyncFincaraiz extends Command
             return true;
         } catch (Throwable $exception) {
             $this->error("{$code}: {$exception->getMessage()}");
+            $this->recordFailure($action, $code, $exception->getMessage());
 
             return false;
         }
+    }
+
+    /** Deja constancia del fallo; sin ella la misma acción volvería a encabezar la cola en cada corrida. */
+    protected function recordFailure(string $action, string $code, string $message): void
+    {
+        $sync = PropertySyncStatus::query()->whereHas('property', fn ($query) => $query->where('code', $code))
+            ->whereHas('integration', fn ($query) => $query->where('slug', 'fincaraiz'))
+            ->where(['environment' => config('portals.fincaraiz.environment'), 'portal_variant' => 'default'])->first();
+        $sync?->update(['last_error' => mb_substr($message, 0, 2000), 'last_attempt_at' => now(), 'attempts' => $sync->attempts + 1]
+            + ($action === 'verify' ? [] : ['sync_status' => 'error', 'last_response' => ['action' => $action] + ($sync->last_response ?? [])]));
     }
 
     protected function isPublicStatus(?string $status): bool

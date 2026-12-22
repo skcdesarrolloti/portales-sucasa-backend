@@ -3,14 +3,14 @@
 namespace App\Console\Commands;
 
 use App\Models\Integration;
-use App\Models\Property;
 use App\Models\PropertySyncStatus;
+use App\Services\Portals\PortalDriftReconciler;
+use App\Services\Portals\PortalWorkQueue;
 use App\Services\Portals\ProppitClient;
 use App\Services\Portals\ProppitPropertyMapper;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use stdClass;
 use Throwable;
@@ -19,7 +19,6 @@ class AutoSyncProppit extends Command
 {
     protected $signature = 'proppit:auto-sync
         {--limit= : Cantidad máxima de acciones a ejecutar}
-        {--scan= : Cantidad máxima de inmuebles WP a revisar}
         {--code=* : Código(s) específicos a procesar}
         {--retry-errors : Reintenta inmuebles en error si siguen públicos en WordPress}
         {--dry-run : Solo muestra qué haría, sin enviar a Proppit}
@@ -41,7 +40,6 @@ class AutoSyncProppit extends Command
         }
 
         $limit = max(1, (int) ($this->option('limit') ?: config('portals.proppit.auto_sync_limit', 20)));
-        $scan = max($limit, (int) ($this->option('scan') ?: config('portals.proppit.auto_sync_scan', 500)));
         $dryRun = (bool) $this->option('dry-run');
 
         $token = null;
@@ -60,70 +58,23 @@ class AutoSyncProppit extends Command
             ->unique()
             ->values();
 
-        $rowsQuery = DB::connection('wordpress')
-            ->table('wp_jet_cct_inmuebles')
-            ->select(['codigo', 'estado', 'fecha_actualizacion', 'cct_modified'])
-            ->where('cct_status', 'publish');
-
-        $rotationKey = 'proppit.auto-sync-offset.production';
-        $totalRows = 0;
-        $scanOffset = 0;
-        if ($codes->isNotEmpty()) {
-            $rowsQuery->whereIn('codigo', $codes->all());
-        } else {
-            $totalRows = (clone $rowsQuery)->count();
-            $scanOffset = $totalRows ? (int) Cache::get($rotationKey, 0) % $totalRows : 0;
-            $rowsQuery->orderBy('codigo')->orderByDesc('cct_modified')->offset($scanOffset)->limit($scan);
+        $executed = 0;
+        $summary = ['publish' => 0, 'update' => 0, 'pause' => 0, 'verified' => 0, 'error' => 0];
+        if (! $dryRun) {
+            $this->verifyPending($client, $integration->id, $token, $codes, $summary);
         }
 
-        $rows = $rowsQuery->get();
-        $rowCodes = $rows
-            ->pluck('codigo')
-            ->map(fn ($code) => (string) $code)
-            ->filter()
-            ->unique()
-            ->values();
+        $retryErrors = (bool) $this->option('retry-errors');
+        $queue = PortalWorkQueue::build($integration->id, 'production', $codes,
+            fn (object $row, ?PropertySyncStatus $sync) => $this->decision($row, $sync, $retryErrors));
 
-        $properties = Property::query()
-            ->whereIn('code', $rowCodes->all())
-            ->get()
-            ->keyBy(fn (Property $property) => (string) $property->code);
-
-        $syncs = PropertySyncStatus::query()
-            ->whereIn('property_id', $properties->pluck('id')->all())
-            ->where('integration_id', $integration->id)
-            ->where('environment', 'production')
-            ->get()
-            ->keyBy('property_id');
-
-        $executed = 0;
-        $summary = ['publish' => 0, 'update' => 0, 'pause' => 0, 'skipped' => 0, 'error' => 0];
-
-        $scanned = 0;
-        $seenCodes = [];
-        foreach ($rows as $row) {
+        foreach ($queue as $item) {
             if ($executed >= $limit) {
                 break;
             }
-
-            $scanned++;
-            $code = trim((string) $row->codigo);
-            if ($code === '' || isset($seenCodes[$code])) {
-                $summary['skipped']++;
-                continue;
-            }
-
-            $seenCodes[$code] = true;
-            $property = $properties->get($code);
-            $sync = $property ? $syncs->get($property->id) : null;
-            $decision = $this->decision($row, $sync, (bool) $this->option('retry-errors'));
-
-            if (! $decision) {
-                $summary['skipped']++;
-                continue;
-            }
-
-            $action = $decision;
+            [$code, $property, $sync] = [$item->code, $item->property, $item->sync];
+            $listingId = ProppitClient::listingId($sync?->last_response);
+            $action = $item->action;
             $this->line("{$code}: {$action}");
 
             if ($dryRun) {
@@ -134,19 +85,14 @@ class AutoSyncProppit extends Command
 
             try {
                 if ($action === 'pause') {
-                    if (! $property || ! $sync?->external_id) {
-                        $summary['skipped']++;
-                        continue;
-                    }
-
-                    $result = $client->deleteAd((string) $sync->external_id, $token);
+                    $result = $client->deleteListing((string) $sync->external_id, $token, $listingId);
                     $syncStatus = ($result['ok'] ?? false) ? 'paused' : 'error';
                     $this->saveStatus(
                         $property->id,
                         $integration->id,
                         $syncStatus,
                         (string) $sync->external_id,
-                        ['auto_action' => $action, 'response' => $result],
+                        ['auto_action' => $action, 'response' => $result] + ($syncStatus === 'error' ? ['listing_id' => $listingId] : []),
                         $syncStatus === 'error' ? $this->errorMessage($result) : null
                     );
                     $summary[$syncStatus === 'error' ? 'error' : $action]++;
@@ -163,7 +109,7 @@ class AutoSyncProppit extends Command
                         $integration->id,
                         'error',
                         $mapped['payload']['referenceId'],
-                        ['auto_action' => $action, 'validation_errors' => $mapped['errors'], 'source' => $mapped['source']],
+                        ['auto_action' => $action, 'listing_id' => $listingId, 'validation_errors' => $mapped['errors'], 'source' => $mapped['source']],
                         implode(' ', $mapped['errors'])
                     );
                     $summary['error']++;
@@ -176,21 +122,14 @@ class AutoSyncProppit extends Command
                 }
 
                 $referenceId = (string) $mapped['payload']['referenceId'];
-                if ($sync?->sync_status === 'error') {
-                    $existing = $client->getAd($sync->external_id ?: $referenceId, $token);
-                    if (! ($existing['ok'] ?? false) && (int) ($existing['status'] ?? 0) !== 404) {
-                        $this->saveStatus($property->id, $integration->id, 'error', $sync->external_id ?: $referenceId,
-                            ['auto_action' => 'verify', 'response' => $existing], $this->errorMessage($existing));
-                        $summary['error']++;
-                        $executed++;
-                        continue;
-                    }
-                    $action = ($existing['ok'] ?? false) ? 'update' : 'publish';
+                $wasHidden = str_contains((string) $sync?->last_error, 'portal_hidden');
+                if ($wasHidden) {
+                    // Un destacado que excede el plan deja el anuncio oculto: se envía sin destacar.
+                    $mapped['payload']['isBoosted'] = false;
                 }
-                $result = $action === 'publish'
-                    ? $client->createAd($mapped['payload'], $token)
-                    : $client->updateAd($sync?->external_id ?: $referenceId, $mapped['payload'], $token);
-                $syncStatus = ($result['ok'] ?? false) ? 'synced' : 'error';
+                $result = $client->saveListing($mapped['payload'], $token, $listingId);
+                // Proppit acepta el anuncio y lo publica minutos después: se comprueba antes de darlo por publicado.
+                $syncStatus = ! ($result['ok'] ?? false) ? 'error' : (($result['created'] ?? false) || $wasHidden ? 'pending' : 'synced');
 
                 $this->saveStatus(
                     $property->id,
@@ -201,7 +140,7 @@ class AutoSyncProppit extends Command
                     $syncStatus === 'error' ? $this->errorMessage($result) : null
                 );
 
-                if ($syncStatus === 'synced') {
+                if ($syncStatus !== 'error') {
                     $property->update(['status' => 'active', 'published_at' => $property->published_at ?: now()]);
                 }
 
@@ -211,16 +150,39 @@ class AutoSyncProppit extends Command
                 $executed++;
                 $summary['error']++;
                 $this->error("{$code}: {$exception->getMessage()}");
+                $sync?->update(['sync_status' => 'error', 'last_error' => mb_substr($exception->getMessage(), 0, 2000),
+                    'last_attempt_at' => now(), 'attempts' => $sync->attempts + 1]);
             }
         }
 
-        $this->info("Listo Proppit. Publicar: {$summary['publish']} | Actualizar: {$summary['update']} | Despublicar: {$summary['pause']} | Omitidos: {$summary['skipped']} | Errores: {$summary['error']}");
-
-        if (! $dryRun && $codes->isEmpty() && $totalRows > 0) {
-            Cache::put($rotationKey, ($scanOffset + $scanned) % $totalRows, now()->addDay());
-        }
+        $this->info("Listo Proppit. Publicar: {$summary['publish']} | Actualizar: {$summary['update']} | Despublicar: {$summary['pause']} | Comprobados: {$summary['verified']} | Errores: {$summary['error']}");
 
         return $summary['error'] > 0 ? self::FAILURE : self::SUCCESS;
+    }
+
+    /** Comprueba que los anuncios recién creados se vean de verdad en los portales. */
+    protected function verifyPending(ProppitClient $client, int $integrationId, string $token, Collection $codes, array &$summary): void
+    {
+        $pending = PropertySyncStatus::query()->with('property')
+            ->where(['integration_id' => $integrationId, 'environment' => 'production', 'sync_status' => 'pending'])
+            ->whereNotNull('external_id')->where('last_attempt_at', '<=', now()->subMinutes(4))
+            ->when($codes->isNotEmpty(), fn ($query) => $query->whereHas('property', fn ($properties) => $properties->whereIn('code', $codes->all())))
+            ->oldest('updated_at')->limit(50)->get();
+
+        foreach ($pending as $sync) {
+            $result = $client->findListing((string) $sync->external_id, $token, ProppitClient::listingId($sync->last_response));
+            $visibility = ProppitClient::visibility($result);
+            $minutes = $sync->last_attempt_at->diffInMinutes(now(), true);
+            // Proppit pide hasta 30 minutos para publicar; antes de eso solo se espera.
+            $changes = match (true) {
+                $visibility === 'published' => ['sync_status' => 'synced', 'last_error' => null, 'last_synced_at' => $sync->last_attempt_at],
+                $visibility === 'hidden' && $minutes >= 30 => ['sync_status' => 'error', 'last_error' => PortalDriftReconciler::hiddenMessage()],
+                in_array($visibility, ['missing', 'processing'], true) && $minutes >= 120 => ['sync_status' => 'error', 'last_error' => 'portal_missing: Proppit recibió el anuncio, pero no apareció después de dos horas.'],
+                default => [],
+            };
+            $sync->fill($changes)->touch();
+            $summary['verified'] += (int) ($visibility === 'published');
+        }
     }
 
     protected function decision(stdClass $row, ?PropertySyncStatus $sync, bool $retryErrors = false): ?string
@@ -228,7 +190,7 @@ class AutoSyncProppit extends Command
         $isPublic = $this->isPublicStatus($row->estado);
         $current = $sync?->sync_status;
 
-        if (in_array($current, ['pending', 'syncing'], true)) {
+        if ($isPublic && in_array($current, ['pending', 'syncing'], true)) {
             return null;
         }
 
@@ -250,7 +212,13 @@ class AutoSyncProppit extends Command
             return null;
         }
 
-        return in_array($current, ['synced', 'error'], true) ? 'pause' : null;
+        if (! $sync?->external_id || ! in_array($current, ['synced', 'pending', 'syncing', 'error'], true)) {
+            return null;
+        }
+        // Un retiro rechazado se reintenta cada hora, no en cada corrida.
+        $waiting = $current === 'error' && data_get($sync->last_response, 'auto_action') === 'pause' && $sync->last_attempt_at?->gt(now()->subHour());
+
+        return $waiting ? null : 'pause';
     }
 
     protected function isPublicStatus(?string $status): bool

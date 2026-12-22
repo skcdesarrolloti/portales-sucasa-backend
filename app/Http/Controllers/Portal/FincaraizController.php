@@ -344,6 +344,8 @@ class FincaraizController extends Controller
         $settings = $this->settings($request);
         $mapped = $this->mapper->map($code, $settings);
         if ($mapped['errors'] !== []) {
+            $this->storeMappingError($mapped, 'publish');
+
             return response()->json(['Datos' => $this->mappingError($mapped)], 422);
         }
 
@@ -360,6 +362,8 @@ class FincaraizController extends Controller
         $sync = $this->syncStatus($mapped['property']);
         abort_unless($sync?->external_id, 400, 'No hay listing_id confirmado para actualizar en Fincaraíz.');
         if ($mapped['errors'] !== []) {
+            $this->storeMappingError($mapped, 'update');
+
             return response()->json(['Datos' => $this->mappingError($mapped)], 422);
         }
 
@@ -613,6 +617,27 @@ class FincaraizController extends Controller
         );
     }
 
+    /** Sin este registro el inmueble no sale en ninguna lista de errores y nadie sabe por qué no se publica. */
+    protected function storeMappingError(array $mapped, string $action): void
+    {
+        $sync = $this->syncStatus($mapped['property']);
+        $mapped['property']->syncStatuses()->updateOrCreate(
+            [
+                'integration_id' => $this->integration()->id,
+                'environment' => config('portals.fincaraiz.environment'),
+                'portal_variant' => 'default',
+            ],
+            [
+                'sync_status' => 'error',
+                'last_response' => ['action' => $action, 'validation_errors' => $mapped['errors'],
+                    'fr_property_id' => data_get($sync?->last_response, 'fr_property_id')],
+                'last_error' => implode(' ', $mapped['errors']),
+                'last_attempt_at' => now(),
+                'attempts' => ($sync?->attempts ?? 0) + 1,
+            ]
+        );
+    }
+
     protected function applyTaskResult(
         Property $property,
         array $data,
@@ -649,6 +674,14 @@ class FincaraizController extends Controller
         $lastError = $syncStatus === 'error'
             ? $this->taskErrorMessage($data)
             : null;
+        // Un anuncio eliminado en Fincaraíz ya está retirado, y no se puede reactivar: hay que crear uno nuevo.
+        $deleted = $lastError !== null && str_contains(strtolower($lastError), 'property is deleted');
+        if ($deleted) {
+            $listingId = null;
+            [$syncStatus, $lastError] = $action === 'pause'
+                ? ['paused', null]
+                : ['error', 'listing_deleted: Fincaraíz eliminó este anuncio. Se publicará uno nuevo.'];
+        }
         $frPropertyId = $content['fr_property_id']
             ?? $content['frPropertyId']
             ?? data_get($sync?->last_response, 'fr_property_id');
@@ -675,7 +708,7 @@ class FincaraizController extends Controller
                 'last_error' => $lastError,
                 'last_synced_at' => $syncStatus === 'synced' || $syncStatus === 'paused' ? now() : $sync?->last_synced_at,
                 'last_attempt_at' => now(),
-                'attempts' => ($sync?->attempts ?? 0) + 1,
+                'attempts' => $deleted ? 0 : ($sync?->attempts ?? 0) + 1,
             ]
         );
     }

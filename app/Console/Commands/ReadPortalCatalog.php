@@ -6,6 +6,7 @@ use App\Models\Integration;
 use App\Models\PropertySyncStatus;
 use App\Services\Portals\PortalCatalogReader;
 use App\Services\Portals\PortalCatalogStore;
+use App\Services\Portals\PortalDriftReconciler;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Schema;
 use RuntimeException;
@@ -19,7 +20,7 @@ class ReadPortalCatalog extends Command
 
     protected $description = 'Lee el catálogo visible de cada portal y guarda sus cambios. No publica ni retira anuncios.';
 
-    public function handle(PortalCatalogReader $reader, PortalCatalogStore $store): int
+    public function handle(PortalCatalogReader $reader, PortalCatalogStore $store, PortalDriftReconciler $drift): int
     {
         $dryRun = (bool) $this->option('dry-run');
         if (! $dryRun && ! Schema::hasTable('portal_catalog_readings')) {
@@ -52,6 +53,11 @@ class ReadPortalCatalog extends Command
                 $saved = $store->store($portal, $environment, $result, $startedAt);
                 $this->info("{$portal}: {$saved['found']} referencias ({$saved['coverage']}), {$saved['new']} nuevas, "
                     ."{$saved['changed']} con cambios, {$saved['removed']} retiradas, {$saved['returned']} de vuelta.");
+                // Ciencuadras tiene su propia conciliación, cada 10 minutos.
+                if (in_array($portal, ['fincaraiz', 'proppit'], true)) {
+                    $fixed = $drift->apply($integration, $environment, $result, $startedAt);
+                    $this->line("{$portal}: {$fixed['still_visible']} seguían visibles tras retirarlos y {$fixed['not_visible']} ya no se veían.");
+                }
             } catch (Throwable $exception) {
                 $failures++;
                 report($exception);

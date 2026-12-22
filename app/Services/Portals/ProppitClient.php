@@ -2,11 +2,13 @@
 
 namespace App\Services\Portals;
 
+use App\Models\PropertySyncStatus;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Pool;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Psr\Http\Message\ResponseInterface;
 use Throwable;
 
@@ -27,84 +29,117 @@ class ProppitClient
         ]);
     }
 
-    public function createAd(array $payload, string $token): array
+    /** Id que Proppit dio al anuncio, según la última respuesta guardada. */
+    public static function listingId(?array $response): ?string
     {
-        return $this->request('POST', $this->countryPath('/ads'), [
-            'json' => $payload,
-            'token' => $token,
-        ]);
+        foreach (['listing_id', 'response.listing_id', 'response.data.id', 'data.id'] as $path) {
+            $id = data_get($response, $path);
+            if (is_string($id) && Str::isUuid($id)) {
+                return $id;
+            }
+        }
+
+        return null;
     }
 
-    public function updateAd(string $referenceId, array $payload, string $token): array
+    /** Referencia => id de todos los anuncios registrados en el panel. */
+    public function knownIds(int $integrationId): array
     {
-        return $this->request('PUT', $this->countryPath('/ads/' . rawurlencode($referenceId)), [
-            'json' => $payload,
-            'token' => $token,
-        ]);
+        return PropertySyncStatus::query()->where('integration_id', $integrationId)->whereNotNull('external_id')
+            ->get(['id', 'external_id', 'last_response'])
+            ->mapWithKeys(fn (PropertySyncStatus $sync) => [trim((string) $sync->external_id) => self::listingId($sync->last_response)])
+            ->filter()->all();
     }
 
-    public function getAd(string $referenceId, string $token): array
+    /**
+     * Crea el anuncio, o lo actualiza si ya existe. Nunca deja dos con la misma referencia:
+     * si Proppit ya la tiene, responde 409 con el id y se actualiza ese.
+     */
+    public function saveListing(array $payload, string $token, ?string $id = null): array
     {
-        return $this->request('GET', $this->countryPath('/ads/' . rawurlencode($referenceId)), [
+        $result = $id ? $this->updateListing($id, $payload, $token) : null;
+        if (! $result || $this->isMissing($result)) {
+            $id = null;
+            $result = $this->request('POST', $this->listingUrl(), ['json' => $payload, 'token' => $token]);
+            if (($result['status'] ?? null) === 409
+                && preg_match('/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i', (string) data_get($result, 'data.body.error'), $match)) {
+                $id = $match[0];
+                $result = $this->updateListing($id, $payload, $token);
+            }
+        }
+        $result['listing_id'] = data_get($result, 'data.id') ?: $id;
+        $result['created'] = ($result['ok'] ?? false) && ($result['status'] ?? null) === 201;
+
+        return $result;
+    }
+
+    protected function updateListing(string $id, array $payload, string $token): array
+    {
+        return $this->request('PUT', $this->listingUrl($id), ['json' => $payload, 'token' => $token]);
+    }
+
+    /** Consulta un anuncio por su id; si no se conoce o cambió, por su referencia. */
+    public function findListing(string $referenceId, string $token, ?string $id = null): array
+    {
+        if ($id) {
+            $result = $this->request('GET', $this->listingUrl($id), ['token' => $token]);
+            if (! $this->isMissing($result)) {
+                return $result + ['listing_id' => $id];
+            }
+        }
+        $result = $this->request('GET', $this->countryPath('/ads/'.rawurlencode($referenceId)), [
             'query' => ['externalId' => config('portals.proppit.publisher_external_id')],
             'token' => $token,
         ]);
+
+        return $result + ['listing_id' => data_get($result, 'data.id')];
     }
 
-    public function getAds(array $referenceIds, string $token, int $concurrency = 8): array
+    /** Lo que se ve en los portales: published, hidden (guardado sin mostrarse), processing, missing o unknown. */
+    public static function visibility(array $result): string
+    {
+        $error = strtolower((string) data_get($result, 'data.body.error'));
+        if (str_contains($error, 'not processed yet')) {
+            return 'processing';
+        }
+        if (in_array((int) ($result['status'] ?? 0), [404, 410], true)) {
+            return 'missing';
+        }
+        $data = data_get($result, 'data.data', data_get($result, 'data'));
+        if (! ($result['ok'] ?? false) || (int) ($result['status'] ?? 200) >= 300 || ! is_array($data)) {
+            return 'unknown';
+        }
+        $state = strtolower((string) (is_scalar($data['status'] ?? null) ? $data['status'] : ''));
+
+        return match (true) {
+            $state === 'unpublished' => 'hidden',
+            ($data['active'] ?? null) === false, in_array($state, ['inactive', 'paused', 'deleted', 'closed', 'disabled'], true) => 'missing',
+            default => 'published',
+        };
+    }
+
+    /**
+     * Consulta muchos anuncios a la vez, con las referencias como claves. Los que tienen id van por la ruta nueva;
+     * los que no, o los que ya no están con ese id, por su referencia.
+     */
+    public function getAds(array $referenceIds, string $token, int $concurrency = 8, array $listingIds = []): array
     {
         $referenceIds = collect($referenceIds)
             ->map(fn ($referenceId) => trim((string) $referenceId))
             ->filter()
             ->unique()
-            ->values()
-            ->all();
-        $publisherId = config('portals.proppit.publisher_external_id');
-        $requests = function () use ($referenceIds, $token, $publisherId) {
-            foreach ($referenceIds as $referenceId) {
-                yield $referenceId => fn () => $this->http->requestAsync(
-                    'GET',
-                    rtrim(config('portals.proppit.api_url'), '/')
-                        .$this->countryPath('/ads/'.rawurlencode($referenceId)),
-                    [
-                        'headers' => [
-                            'Accept' => 'application/json',
-                            'Content-Type' => 'application/json',
-                            'Authorization' => 'Bearer '.$token,
-                        ],
-                        'query' => ['externalId' => $publisherId],
-                        'timeout' => 45,
-                    ]
-                );
-            }
-        };
-        $results = [];
-        $pool = new Pool($this->http, $requests(), [
-            'concurrency' => min(12, max(1, $concurrency)),
-            'fulfilled' => function (ResponseInterface $response, string $referenceId) use (&$results): void {
-                $body = (string) $response->getBody();
-                $results[$referenceId] = [
-                    'ok' => true,
-                    'status' => $response->getStatusCode(),
-                    'data' => $body !== '' ? json_decode($body, true) : ['ok' => true],
-                ];
-            },
-            'rejected' => function (Throwable $exception, string $referenceId) use (&$results): void {
-                $response = method_exists($exception, 'getResponse') ? $exception->getResponse() : null;
-                $body = $response ? (string) $response->getBody() : null;
-                $results[$referenceId] = [
-                    'ok' => false,
-                    'status' => $response?->getStatusCode(),
-                    'data' => [
-                        'error' => $exception->getMessage(),
-                        'body' => $body ? (json_decode($body, true) ?? $body) : null,
-                    ],
-                ];
-            },
-        ]);
-        $pool->promise()->wait();
+            ->values();
+        $byId = $referenceIds->filter(fn (string $reference) => ! empty($listingIds[$reference]))
+            ->mapWithKeys(fn (string $reference) => [$reference => ['url' => $this->absolute($this->listingUrl($listingIds[$reference])), 'query' => []]])->all();
+        $results = $this->pool($byId, $token, $concurrency);
+        $byReference = $referenceIds->filter(fn (string $reference) => ! isset($results[$reference]) || $this->isMissing($results[$reference]))
+            ->mapWithKeys(fn (string $reference) => [$reference => [
+                'url' => $this->absolute($this->countryPath('/ads/'.rawurlencode($reference))),
+                'query' => ['externalId' => config('portals.proppit.publisher_external_id')],
+            ]])->all();
+        $results = array_replace($results, $this->pool($byReference, $token, $concurrency));
 
-        return collect($referenceIds)
+        return $referenceIds
             ->mapWithKeys(fn (string $referenceId) => [$referenceId => $results[$referenceId] ?? [
                 'ok' => false,
                 'status' => 502,
@@ -113,22 +148,91 @@ class ProppitClient
             ->all();
     }
 
-    public function deleteAd(string $referenceId, string $token): array
+    protected function pool(array $targets, string $token, int $concurrency): array
     {
-        $result = $this->request('DELETE', $this->countryPath('/ads/' . rawurlencode($referenceId)), [
-            'query' => ['externalId' => config('portals.proppit.publisher_external_id')],
-            'token' => $token,
-        ]);
+        $results = [];
+        $requests = function () use ($targets, $token) {
+            foreach ($targets as $key => $target) {
+                yield $key => fn () => $this->http->requestAsync('GET', $target['url'], [
+                    'headers' => [
+                        'Accept' => 'application/json',
+                        'Content-Type' => 'application/json',
+                        'Authorization' => 'Bearer '.$token,
+                    ],
+                    'query' => $target['query'],
+                    'timeout' => 45,
+                ]);
+            }
+        };
+        (new Pool($this->http, $requests(), [
+            'concurrency' => min(12, max(1, $concurrency)),
+            'fulfilled' => function (ResponseInterface $response, string|int $key) use (&$results): void {
+                $body = (string) $response->getBody();
+                $results[$key] = [
+                    'ok' => true,
+                    'status' => $response->getStatusCode(),
+                    'data' => $body !== '' ? json_decode($body, true) : ['ok' => true],
+                ];
+            },
+            'rejected' => function (Throwable $exception, string|int $key) use (&$results): void {
+                $response = method_exists($exception, 'getResponse') ? $exception->getResponse() : null;
+                $body = $response ? (string) $response->getBody() : null;
+                $results[$key] = [
+                    'ok' => false,
+                    'status' => $response?->getStatusCode(),
+                    'data' => [
+                        'error' => $exception->getMessage(),
+                        'body' => $body ? (json_decode($body, true) ?? $body) : null,
+                    ],
+                ];
+            },
+        ]))->promise()->wait();
 
-        // A missing ad already satisfies the requested withdrawal. Other 404s
-        // (publisher or endpoint) must remain errors, as do authentication failures.
-        if (($result['status'] ?? null) === 404
-            && data_get($result, 'data.body.error') === 'Ad not found') {
-            $result['ok'] = true;
-            $result['already_absent'] = true;
+        return $results;
+    }
+
+    /** Retira el anuncio. Solo se da por ausente cuando tampoco aparece por su referencia con otro id. */
+    public function deleteListing(string $referenceId, string $token, ?string $id = null): array
+    {
+        if ($id) {
+            $result = $this->request('DELETE', $this->listingUrl($id), ['token' => $token]);
+            if (! $this->isMissing($result)) {
+                return $result;
+            }
+        }
+        $current = $this->findListing($referenceId, $token);
+        $currentId = data_get($current, 'listing_id');
+        if (($current['ok'] ?? false) && is_string($currentId) && $currentId !== $id) {
+            return $this->request('DELETE', $this->listingUrl($currentId), ['token' => $token]);
+        }
+        // Un 404 distinto (publisher o ruta) y las fallas de acceso siguen siendo errores.
+        if ($this->isMissing($current)) {
+            $current['ok'] = true;
+            $current['already_absent'] = true;
+        } elseif ($current['ok'] ?? false) {
+            return ['ok' => false, 'status' => 409, 'data' => ['error' => 'Proppit no permitió identificar el anuncio que se debe retirar.']];
         }
 
-        return $result;
+        return $current;
+    }
+
+    protected function isMissing(array $result): bool
+    {
+        return ($result['status'] ?? null) === 404
+            && in_array(data_get($result, 'data.body.error'), ['Ad not found', 'Listing not found'], true);
+    }
+
+    protected function listingUrl(?string $id = null): string
+    {
+        $base = rtrim((string) (config('portals.proppit.listings_url')
+            ?: preg_replace('~/api/v2/?$~', '', (string) config('portals.proppit.api_url')).'/api/proppit/listings'), '/');
+
+        return $id === null ? $base : $base.'/'.rawurlencode($id);
+    }
+
+    protected function absolute(string $path): string
+    {
+        return str_starts_with($path, 'http') ? $path : rtrim((string) config('portals.proppit.api_url'), '/').$path;
     }
 
     public function propertyTypes(string $token): array
@@ -179,7 +283,7 @@ class ProppitClient
                 $requestOptions['json'] = $options['json'];
             }
 
-            $response = $this->http->request($method, rtrim(config('portals.proppit.api_url'), '/') . $path, $requestOptions);
+            $response = $this->http->request($method, $this->absolute($path), $requestOptions);
 
             $body = (string) $response->getBody();
 

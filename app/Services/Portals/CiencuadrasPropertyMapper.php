@@ -139,9 +139,9 @@ class CiencuadrasPropertyMapper
                 'addressComplement' => $this->text($row->direccion_fisica),
                 'furnished' => $this->yesNo($row->amoblado),
                 'inConstruction' => 2,
-                'builtArea' => (int) ($this->number($row->area_construida) ?? $this->number($row->area_terreno) ?? 0),
-                'privateArea' => (int) ($this->number($row->area_privada) ?? $this->number($row->area_construida) ?? 0),
-                'area' => (int) ($this->number($row->area_construida) ?? $this->number($row->area_terreno) ?? 0),
+                'builtArea' => (int) ($this->number($row->area_construida) ?: $this->number($row->area_terreno) ?: 0),
+                'privateArea' => (int) ($this->number($row->area_privada) ?: $this->number($row->area_construida) ?: 0),
+                'area' => (int) ($this->number($row->area_construida) ?: $this->number($row->area_terreno) ?: 0),
                 'photospropertyData' => $images,
             ],
         ];

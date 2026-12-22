@@ -41,6 +41,42 @@ class PortalSyncRegressionTest extends TestCase
         }
     }
 
+    public function test_wordpress_text_dates_are_read_in_colombian_time(): void
+    {
+        $this->travelTo('2026-12-21 21:50:00');
+        // Editado a las 16:41 de Colombia, que son las 21:41 UTC.
+        $row = (object) ['estado' => 'Publico', 'fecha_actualizacion' => null, 'cct_modified' => '2026-12-21 16:41:45'];
+        $this->assertSame('2026-12-21 21:41:45', PortalSyncPolicy::modifiedAt($row)->toDateTimeString());
+        $sync = new PropertySyncStatus(['sync_status' => 'synced', 'external_id' => '1', 'last_synced_at' => '2026-12-21 21:35:00']);
+        foreach ([new AutoSyncCiencuadras(), new AutoSyncFincaraiz(), new AutoSyncProppit()] as $command) {
+            $decision = (new ReflectionMethod($command, 'decision'))->invoke($command, $row, $sync);
+            $this->assertSame('update', is_array($decision) ? $decision[0] : $decision, 'un cambio posterior a la última sincronización no se pierde');
+        }
+        $this->assertSame('2026-12-21 21:45:00', PortalSyncPolicy::modifiedAt((object) ['cct_modified' => '2026-12-21 21:45:00'])->toDateTimeString());
+    }
+
+    public function test_a_property_that_changes_state_while_pending_is_not_left_waiting(): void
+    {
+        $decide = fn (string $state, string $target, int $minutes) => (new ReflectionMethod(AutoSyncCiencuadras::class, 'decision'))->invoke(new AutoSyncCiencuadras(),
+            (object) ['estado' => $state], new PropertySyncStatus(['sync_status' => 'pending', 'last_response' => ['target_status' => $target], 'last_attempt_at' => now()->subMinutes($minutes)]));
+        $this->assertNull($decide('Arrendado', 'A', 20));
+        $this->assertSame(['pause', 'I'], $decide('Arrendado', 'A', 70));
+        $this->assertSame(['publish', 'A'], $decide('Publico', 'I', 70));
+
+        $proppit = (new ReflectionMethod(AutoSyncProppit::class, 'decision'));
+        $pending = new PropertySyncStatus(['sync_status' => 'pending', 'external_id' => '1']);
+        $this->assertSame('pause', $proppit->invoke(new AutoSyncProppit(), (object) ['estado' => 'Vendido'], $pending));
+        $this->assertNull($proppit->invoke(new AutoSyncProppit(), (object) ['estado' => 'Publico'], $pending));
+    }
+
+    public function test_incomplete_data_is_checked_again_once_a_day(): void
+    {
+        $sync = fn (int $hours) => new PropertySyncStatus(['last_attempt_at' => now()->subHours($hours), 'attempts' => 5,
+            'last_error' => 'Proppit requiere totalArea para lotes.', 'last_response' => ['validation_errors' => ['x']]]);
+        $this->assertFalse(PortalSyncPolicy::retryError((object) [], $sync(20)));
+        $this->assertTrue(PortalSyncPolicy::retryError((object) [], $sync(25)));
+    }
+
     public function test_retries_are_delayed_and_unknown_identity_is_never_republished_after_an_edit(): void
     {
         $row = (object) ['cct_modified' => now()->subMinute()->toDateTimeString()];

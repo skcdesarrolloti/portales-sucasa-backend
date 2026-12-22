@@ -16,7 +16,13 @@ class PortalSyncPolicy
                 continue;
             }
             try {
-                $dates[] = is_numeric($value) ? Carbon::createFromTimestamp((int) $value) : Carbon::parse($value);
+                if (is_numeric($value)) {
+                    $dates[] = Carbon::createFromTimestamp((int) $value);
+                    continue;
+                }
+                // WordPress escribe estas fechas en hora de Colombia. Una que quede en el futuro la escribió este panel, en UTC.
+                $date = Carbon::parse($value, 'America/Bogota')->utc();
+                $dates[] = $date->isFuture() ? Carbon::parse($value, 'UTC') : $date;
             } catch (Throwable) {
                 // A malformed source date must not hide the other valid date.
             }
@@ -41,8 +47,13 @@ class PortalSyncPolicy
             return $attempt->lte(now()->subMinutes(5));
         }
         $transient = collect(['timeout', 'timed out', '429', '500', '502', '503', '504',
-            'no quota', 'no_quota', 'task_expired', 'sellandrentnotsupported'])
+            'no quota', 'no_quota', 'task_expired', 'sellandrentnotsupported', 'property is deleted', 'listing_deleted',
+            'portal_missing', 'portal_hidden', 'ad not found', 'listing not found'])
             ->contains(fn ($text) => str_contains($error, $text));
+        // Los datos incompletos se revisan aquí mismo, sin llamar al portal: basta con volver a mirarlos una vez al día.
+        if (data_get($sync->last_response, 'validation_errors')) {
+            return $attempt->lte(now()->subDay());
+        }
         $minutes = min(1440, 30 * (2 ** min(6, max(0, (int) $sync->attempts - 1))));
 
         return $transient && $attempt->lte(now()->subMinutes($minutes));

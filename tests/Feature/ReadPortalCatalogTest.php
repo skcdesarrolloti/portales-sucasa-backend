@@ -183,7 +183,7 @@ class ReadPortalCatalogTest extends TestCase
             ['10' => $ad(1000000), '20' => $ad(2000000), '30' => $ad(3000000)],
             ['10' => $ad(1100000), '20' => ['ok' => true, 'status' => 500, 'data' => null], '30' => ['ok' => true, 'status' => 404, 'data' => []]],
         );
-        $client->expects($this->never())->method('deleteAd');
+        $client->expects($this->never())->method('deleteListing');
         $this->app->instance(ProppitClient::class, $client);
 
         $this->artisan('portals:read-catalog')->assertSuccessful();
@@ -193,6 +193,33 @@ class ReadPortalCatalogTest extends TestCase
         $this->assertSame(0, (int) $this->listing('30')->active);
         $this->assertSame('partial', DB::table('portal_catalog_readings')->latest('id')->value('status'));
         $this->assertSame(['1000000', '1100000'], array_values((array) DB::table('portal_catalog_changes')->where('field', 'rent_price')->first(['old_value', 'new_value'])));
+    }
+
+    public function test_the_daily_reading_corrects_what_the_panel_wrongly_believed(): void
+    {
+        $integration = $this->integration('proppit');
+        foreach (['10' => 'synced', '20' => 'synced', '30' => 'synced', '40' => 'paused', '50' => 'synced'] as $code => $state) {
+            $this->register($integration, (string) $code, (string) $code, $state);
+        }
+        PropertySyncStatus::where('external_id', '50')->update(['last_attempt_at' => now()->addMinute()]);
+        $id = '7ff0e6f9-1e52-4a69-b07b-45882e21b1bc';
+        $ad = fn (string $status) => ['ok' => true, 'status' => 200, 'data' => ['id' => $id, 'status' => $status, 'operations' => [['type' => 'rent', 'price' => ['value' => 1]]]]];
+        $client = $this->createMock(ProppitClient::class);
+        $client->method('token')->willReturn(['ok' => true, 'data' => ['token' => 't']]);
+        $client->method('getAds')->willReturn(['10' => $ad('published'), '20' => $ad('unpublished'),
+            '30' => ['ok' => false, 'status' => 404, 'data' => ['body' => ['error' => 'Ad not found']]], '40' => $ad('published'), '50' => $ad('unpublished')]);
+        $this->app->instance(ProppitClient::class, $client);
+        $this->artisan('portals:read-catalog', ['--dry-run' => true])->assertSuccessful();
+        $this->assertSame(4, PropertySyncStatus::where('sync_status', 'synced')->count(), 'simular no cambia nada');
+
+        $this->artisan('portals:read-catalog')->assertSuccessful();
+        $states = PropertySyncStatus::orderBy('external_id')->get();
+        $this->assertSame(['synced', 'error', 'error', 'synced', 'synced'], $states->pluck('sync_status')->all());
+        $this->assertStringStartsWith('portal_hidden', $states[1]->last_error);
+        $this->assertStringStartsWith('portal_missing', $states[2]->last_error);
+        $this->assertStringContainsString('sigue mostrando', $states[3]->last_error);
+        $this->assertSame($id, ProppitClient::listingId($states[0]->last_response), 'se guarda el id que piden las rutas nuevas');
+        $this->assertSame(2, DB::table('portal_catalog_listings')->where('active', 1)->count());
     }
 
     public function test_fincaraiz_list_that_does_not_match_its_quota_removes_nothing(): void

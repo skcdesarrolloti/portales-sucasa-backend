@@ -102,7 +102,8 @@ class FincaraizPropertyMapper
             ? (float) ($property->rent_price ?? 0)
             : (float) ($property->sale_price ?? 0);
         $propertyType = $this->propertyType($property->propertyType?->slug ?? $property->propertyType?->name);
-        $area = (float) ($property->area_built ?? $property->area_total ?? $property->area_land ?? 0);
+        // Los lotes llegan con «0» o «000» en el área construida: vale la primera que sea mayor que cero.
+        $area = (float) $property->area_built ?: (float) $property->area_total ?: (float) $property->area_land;
         $contact = $this->contact($property, $source, $settings);
         $photos = $source ? $this->sourcePhotos($source) : $this->modelPhotos($property);
         $locationId = $this->locationId($property, $settings);

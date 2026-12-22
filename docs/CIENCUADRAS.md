@@ -105,7 +105,7 @@ Si las columnas no existen o estan vacias, se usan estas variables:
 ## Qué está publicado y qué no
 
 - Está publicado lo que aparece en `consult-all-properties`. El estado de `consult-property` no se usa para decidirlo (ver `LECTURA_CATALOGO.md`).
-- **Retiros:** se piden para todas las copias publicadas y solo se confirman cuando ninguna sigue en el inventario. Si no salen, quedan pendientes con un aviso y se reintentan cada 6 horas.
+- **Retiros:** se piden para todas las copias publicadas y solo se confirman cuando ninguna sigue en el inventario. Si no salen, quedan pendientes con un aviso y se reintentan cada 6 horas. Si el inmueble cambia de estado mientras se espera una respuesta, se pide lo nuevo a la hora.
 - **Falla conocida del portal:** cuando hay dos anuncios con el mismo código, Ciencuadras responde `200` («se despublicarán en un tiempo máximo de 20 minutos») y el anuncio sigue publicado. Hay que desactivarlo en la zona privada o pedirlo a soporte.
 - **Envíos perdidos:** Ciencuadras deja de responder por las solicitudes viejas (`consult-status` devuelve una lista vacía). Si un inmueble público lleva un día sin respuesta, se envía otra vez: se actualiza si el anuncio existe y se crea si no.
 - Un inventario vacío se trata como falla del portal: no publica ni retira nada.

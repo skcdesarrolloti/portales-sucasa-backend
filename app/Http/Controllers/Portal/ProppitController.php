@@ -7,6 +7,7 @@ use App\Models\Integration;
 use App\Models\PortalCredential;
 use App\Models\Property;
 use App\Models\PropertySyncStatus;
+use App\Services\Portals\PortalDriftReconciler;
 use App\Services\Portals\ProppitClient;
 use App\Services\Portals\ProppitPropertyMapper;
 use Illuminate\Contracts\Encryption\DecryptException;
@@ -90,7 +91,7 @@ class ProppitController extends Controller
         abort_unless($sync?->external_id, 422, 'El inmueble no está publicado en Proppit.');
 
         $result = $this->decorateResult(
-            $this->proppit->deleteAd($sync->external_id, $this->credential($request)->access_token)
+            $this->proppit->deleteListing($sync->external_id, $this->credential($request)->access_token, ProppitClient::listingId($sync->last_response))
         );
         $this->saveStatus($property, $result['ok'] ? 'paused' : 'error', $sync->external_id, $result, $result['ok'] ? null : $this->errorMessage($result));
 
@@ -104,11 +105,18 @@ class ProppitController extends Controller
         abort_unless($sync?->external_id, 422, 'El inmueble no está publicado en Proppit.');
 
         $result = $this->decorateResult(
-            $this->proppit->getAd($sync->external_id, $this->credential($request)->access_token)
+            $this->proppit->findListing($sync->external_id, $this->credential($request)->access_token, ProppitClient::listingId($sync->last_response))
         );
-        $this->saveStatus($property, $result['ok'] ? 'synced' : 'error', $sync->external_id, $result, $result['ok'] ? null : $this->errorMessage($result));
+        [$status, $error] = match (ProppitClient::visibility($result)) {
+            'published' => ['synced', null],
+            'processing' => ['pending', null],
+            'hidden' => ['error', PortalDriftReconciler::hiddenMessage()],
+            default => ['error', $this->errorMessage($result)],
+        };
+        $this->saveStatus($property, $status, $sync->external_id, $result, $error);
 
-        return response()->json(['Datos' => $this->responsePayload($result, $result['ok'] ? 'synced' : 'error', $sync->external_id)]);
+        return response()->json(['Datos' => array_filter(['message' => $status === 'error' ? $error : null])
+            + ['ok' => $status !== 'error'] + $this->responsePayload($result, $status, $sync->external_id)]);
     }
 
     protected function send(Request $request, array $mapped, string $action): JsonResponse
@@ -136,23 +144,23 @@ class ProppitController extends Controller
 
         $token = $this->credential($request)->access_token;
         $publisherId = (string) config('portals.proppit.publisher_external_id');
-        $result = $action === 'publish'
-            ? $this->proppit->createAd($mapped['payload'], $token)
-            : $this->proppit->updateAd($referenceId, $mapped['payload'], $token);
+        $listingId = ProppitClient::listingId($this->syncStatus($property)?->last_response);
+        $result = $this->proppit->saveListing($mapped['payload'], $token, $listingId);
 
         if ($action === 'publish' && $this->isPublisherReferenceMissing($result) && $publisherId !== '') {
             $publisher = $this->ensurePublisher($publisherId, $token);
             if (($publisher['ok'] ?? false) && ($publisher['created'] ?? false)) {
-                $result = $this->proppit->createAd($mapped['payload'], $token);
+                $result = $this->proppit->saveListing($mapped['payload'], $token, $listingId);
             }
         }
 
         $result = $this->decorateResult($result);
-        $status = $result['ok'] ? 'synced' : 'error';
+        // Un anuncio nuevo tarda minutos en verse: queda en proceso hasta que la sincronización lo compruebe.
+        $status = ! $result['ok'] ? 'error' : (($result['created'] ?? false) ? 'pending' : 'synced');
 
         $this->saveStatus($property, $status, $referenceId, $result, $status === 'error' ? $this->errorMessage($result) : null);
 
-        if ($status === 'synced') {
+        if ($status !== 'error') {
             $property->update(['status' => 'active', 'published_at' => now()]);
         }
 
@@ -262,6 +270,10 @@ class ProppitController extends Controller
 
     protected function saveStatus(Property $property, string $syncStatus, string $externalId, array $response, ?string $error): void
     {
+        // El id del anuncio no se pierde cuando la respuesta es un error.
+        if ($syncStatus !== 'paused' && ! ProppitClient::listingId($response)) {
+            $response['listing_id'] = ProppitClient::listingId($this->syncStatus($property)?->last_response);
+        }
         PropertySyncStatus::updateOrCreate(
             [
                 'property_id' => $property->id,
