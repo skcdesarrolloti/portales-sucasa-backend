@@ -23,6 +23,7 @@ class PortalHealth
         'portals:highlights' => ['Finca Raíz: activar destacados', 60],
         'proppit:sync-highlights' => ['Proppit: cerrar los ya superdestacados', 180],
         'highlights:expire' => ['Quitar destacados que ya terminaron', 180],
+        'portals:contracts' => ['Contratos: calcular lo usado', 180],
         'portals:read-catalog' => ['Lectura diaria de los portales', 1620],
     ];
 

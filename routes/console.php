@@ -40,6 +40,11 @@ Schedule::command('highlights:expire')
     ->hourly()
     ->withoutOverlapping(30);
 
+// Cuánto se ha usado de cada contrato (docs/CONTRATOS.md).
+Schedule::command('portals:contracts')
+    ->hourlyAt(10)
+    ->withoutOverlapping(30);
+
 Schedule::command('proppit:sync-highlights')
     ->hourlyAt(20)
     ->when(fn () => (bool) config('portals.proppit.crms.sync'))

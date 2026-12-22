@@ -19,6 +19,7 @@ use App\Http\Controllers\Portal\PortalCatalogAuditController;
 use App\Http\Controllers\Portal\PortalErrorController;
 use App\Http\Controllers\Portal\PortalRecoveryController;
 use App\Http\Controllers\Portal\PortalResetController;
+use App\Http\Controllers\Portal\PortalContractsController;
 use App\Http\Controllers\Portal\PortalResultsController;
 use App\Http\Controllers\Portal\ProppitController;
 use Illuminate\Support\Facades\Route;
@@ -116,6 +117,11 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::middleware('highlight-admin')->group(function () {
             Route::post('/results/leads', [PortalResultsController::class, 'import']);
             Route::post('/results/month', [PortalResultsController::class, 'saveMonth']);
+            // Llevan lo que se paga: solo quien administra destacados.
+            Route::get('/contracts', [PortalContractsController::class, 'index']);
+            Route::post('/contracts', [PortalContractsController::class, 'store']);
+            Route::put('/contracts/{id}', [PortalContractsController::class, 'update'])->whereNumber('id');
+            Route::delete('/contracts/{id}', [PortalContractsController::class, 'destroy'])->whereNumber('id');
         });
         Route::get('/automation/health', [PortalAutomationController::class, 'health']);
         Route::get('/automation/catalog-audit', [PortalCatalogAuditController::class, 'index']);
