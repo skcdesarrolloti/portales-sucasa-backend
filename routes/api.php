@@ -19,6 +19,7 @@ use App\Http\Controllers\Portal\PortalCatalogAuditController;
 use App\Http\Controllers\Portal\PortalErrorController;
 use App\Http\Controllers\Portal\PortalRecoveryController;
 use App\Http\Controllers\Portal\PortalResetController;
+use App\Http\Controllers\Portal\PortalResultsController;
 use App\Http\Controllers\Portal\ProppitController;
 use Illuminate\Support\Facades\Route;
 
@@ -111,6 +112,11 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::patch('/fincaraiz/neighborhoods/{id}', [FincaraizNeighborhoodController::class, 'update']);
         Route::post('/fincaraiz/webhook/subscribe', [FincaraizController::class, 'subscribeWebhook']);
         Route::get('/automation', [PortalAutomationController::class, 'index']);
+        Route::get('/results', [PortalResultsController::class, 'index']);
+        Route::middleware('highlight-admin')->group(function () {
+            Route::post('/results/leads', [PortalResultsController::class, 'import']);
+            Route::post('/results/month', [PortalResultsController::class, 'saveMonth']);
+        });
         Route::get('/automation/health', [PortalAutomationController::class, 'health']);
         Route::get('/automation/catalog-audit', [PortalCatalogAuditController::class, 'index']);
         Route::post('/automation/catalog-audit/{portal}', [PortalCatalogAuditController::class, 'verify']);
