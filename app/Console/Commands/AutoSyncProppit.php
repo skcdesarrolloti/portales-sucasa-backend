@@ -122,14 +122,14 @@ class AutoSyncProppit extends Command
                 }
 
                 $referenceId = (string) $mapped['payload']['referenceId'];
-                $wasHidden = str_contains((string) $sync?->last_error, 'portal_hidden');
-                if ($wasHidden) {
+                $recovering = $sync?->sync_status === 'error';
+                if ($recovering && str_contains((string) $sync->last_error, 'portal_hidden')) {
                     // Un destacado que excede el plan deja el anuncio oculto: se envía sin destacar.
                     $mapped['payload']['isBoosted'] = false;
                 }
                 $result = $client->saveListing($mapped['payload'], $token, $listingId);
                 // Proppit acepta el anuncio y lo publica minutos después: se comprueba antes de darlo por publicado.
-                $syncStatus = ! ($result['ok'] ?? false) ? 'error' : (($result['created'] ?? false) || $wasHidden ? 'pending' : 'synced');
+                $syncStatus = ! ($result['ok'] ?? false) ? 'error' : (($result['created'] ?? false) || $recovering ? 'pending' : 'synced');
 
                 $this->saveStatus(
                     $property->id,

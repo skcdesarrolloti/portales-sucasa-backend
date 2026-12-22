@@ -9,6 +9,7 @@ use App\Models\PropertySyncStatus;
 use App\Services\Portals\PortalSyncPolicy;
 use App\Services\Portals\PortalWorkQueue;
 use App\Services\Portals\ProppitClient;
+use App\Services\Portals\ProppitPropertyMapper;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -119,6 +120,38 @@ class PortalAutomationRecoveryTest extends TestCase
 
         $this->assertSame(['synced', 'error', 'pending', 'error', 'pending'], array_values(array_map(fn ($sync) => $sync->fresh()->sync_status, $syncs)));
         $this->assertStringContainsString('no lo muestra', $syncs['oculto']->fresh()->last_error);
+    }
+
+    public function test_a_proppit_listing_that_recovers_from_an_error_is_checked_before_it_counts_as_published(): void
+    {
+        config(['portals.proppit.auto_sync' => true]);
+        $integration = Integration::create(['name' => 'Proppit', 'slug' => 'proppit']);
+        $sent = [];
+        foreach (['editado' => ['synced', null], 'oculto' => ['error', 'portal_hidden: x'], 'fallido' => ['error', 'Ad not found']] as $code => [$state, $error]) {
+            $this->row($code, 'Publico', '2026-06-01 10:00:00');
+            $this->track($integration, $code, $state, ['last_error' => $error, 'attempts' => 1, 'last_synced_at' => '2026-01-01', 'last_attempt_at' => '2026-01-01']);
+        }
+        Schema::table('properties', function (Blueprint $table) {
+            $table->string('status')->nullable(); $table->timestamp('published_at')->nullable();
+        });
+        $mapper = $this->createMock(ProppitPropertyMapper::class);
+        $mapper->method('fromCode')->willReturnCallback(fn (string $code) => ['property' => Property::where('code', $code)->sole(), 'errors' => [],
+            'payload' => ['referenceId' => $code, 'isBoosted' => true], 'source' => []]);
+        $client = $this->createMock(ProppitClient::class);
+        $client->method('token')->willReturn(['ok' => true, 'data' => ['token' => 'test']]);
+        $client->method('saveListing')->willReturnCallback(function (array $payload) use (&$sent) {
+            $sent[$payload['referenceId']] = $payload['isBoosted'];
+
+            return ['ok' => true, 'status' => 200, 'created' => false];
+        });
+        $this->app->instance(ProppitPropertyMapper::class, $mapper);
+        $this->app->instance(ProppitClient::class, $client);
+        $this->artisan('proppit:auto-sync')->assertSuccessful();
+
+        $this->assertSame(['editado' => 'synced', 'fallido' => 'pending', 'oculto' => 'pending'],
+            PropertySyncStatus::orderBy('external_id')->pluck('sync_status', 'external_id')->all());
+        ksort($sent);
+        $this->assertSame(['editado' => true, 'fallido' => true, 'oculto' => false], $sent);
     }
 
     public function test_a_failing_fincaraiz_withdrawal_waits_an_hour_and_is_recorded(): void
