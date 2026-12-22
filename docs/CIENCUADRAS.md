@@ -111,3 +111,5 @@ Si las columnas no existen o estan vacias, se usan estas variables:
 - Un inventario vacío se trata como falla del portal: no publica ni retira nada.
 
 Manual del proveedor revisado: v3.10 (julio de 2026). No ofrece vistas, contactos ni destacados. Exige al menos 3 fotos, admite 21 y al actualizar reemplaza todas.
+- **Anuncios repetidos:** en cada actualización Ciencuadras le agrega una «P» al código. Si guarda una copia inactiva con ese mismo código, puede reactivar esa y dejar la otra publicada con los datos viejos. Por eso el portal puede mostrar más anuncios que inmuebles públicos. `php artisan ciencuadras:duplicates --output=repetidos.csv` dice cuál conservar; las que sobran se desactivan en la zona privada buscando el código exacto.
+- **Fotos:** acepta JPG, PNG y GIF. Si no puede descargarlas (archivo borrado o WebP), deja el anuncio inactivo.

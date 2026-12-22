@@ -26,6 +26,20 @@ class CiencuadrasActiveProperties
             ->values();
     }
 
+    /**
+     * Inmuebles con más de un anuncio publicado: código interno => códigos del portal, uno por anuncio.
+     * A diferencia de codes(), cuenta también los anuncios que comparten el mismo código.
+     */
+    public function duplicates(bool $fresh = false): ?Collection
+    {
+        return $this->inventory($fresh)
+            ?->pluck('propertyCode')
+            ->map(fn ($code) => trim((string) $code))
+            ->filter()
+            ->groupBy(fn (string $code) => $this->sourceCode($code))
+            ->filter(fn (Collection $references) => $references->count() > 1);
+    }
+
     public function activeCodes(bool $fresh = false): ?Collection
     {
         return $this->inventory($fresh)

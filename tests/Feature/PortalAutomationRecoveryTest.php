@@ -6,6 +6,7 @@ use App\Http\Controllers\Portal\FincaraizController;
 use App\Models\Integration;
 use App\Models\Property;
 use App\Models\PropertySyncStatus;
+use App\Services\Portals\CiencuadrasClient;
 use App\Services\Portals\PortalSyncPolicy;
 use App\Services\Portals\PortalWorkQueue;
 use App\Services\Portals\ProppitClient;
@@ -152,6 +153,28 @@ class PortalAutomationRecoveryTest extends TestCase
             PropertySyncStatus::orderBy('external_id')->pluck('sync_status', 'external_id')->all());
         ksort($sent);
         $this->assertSame(['editado' => true, 'fallido' => true, 'oculto' => false], $sent);
+    }
+
+    public function test_ciencuadras_duplicates_are_listed_with_the_copy_to_keep(): void
+    {
+        config(['portals.ciencuadras.environment' => 'production']);
+        $integration = Integration::create(['name' => 'Ciencuadras', 'slug' => 'ciencuadras']);
+        $this->track($integration, '10', 'synced')->update(['external_id' => '22130-PP10']);
+        $this->track($integration, '20', 'synced')->update(['external_id' => '22130-PP20']);
+        $this->track($integration, '30', 'synced')->update(['external_id' => '22130-30']);
+        $client = $this->createMock(CiencuadrasClient::class);
+        $client->method('login')->willReturn(['ok' => true, 'data' => []]);
+        $client->method('extractToken')->willReturn('test');
+        $client->method('consultAllProperties')->willReturn(['ok' => true, 'data' => ['message' => array_map(fn ($code) => ['propertyCode' => $code],
+            ['22130-P10', '22130-PP10', '22130-PP20', '22130-PP20', '22130-30'])]]);
+        $this->app->instance(CiencuadrasClient::class, $client);
+        $file = tempnam(sys_get_temp_dir(), 'dup');
+        $this->artisan('ciencuadras:duplicates', ['--output' => $file])->assertSuccessful()
+            ->expectsOutputToContain('Inmuebles repetidos: 2. Anuncios que sobran: 2.');
+        // Con el mismo código en los dos anuncios no se puede saber cuál sobra: lo decide una persona.
+        $this->assertSame(['inmueble;codigo_ciencuadras;accion', '10;22130-P10;desactivar', '10;22130-PP10;conservar',
+            '20;22130-PP20;revisar', '20;22130-PP20;revisar'], explode("\n", trim(str_replace("\xEF\xBB\xBF", '', file_get_contents($file)))));
+        unlink($file);
     }
 
     public function test_a_failing_fincaraiz_withdrawal_waits_an_hour_and_is_recorded(): void
