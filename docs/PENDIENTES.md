@@ -9,8 +9,6 @@ Corte: 22 de diciembre de 2026. Al cerrar un punto, se borra de aquí y se expli
   - Se comprueba con los correos del agente, las solicitudes nuevas y las 9 pendientes de Finca Raíz no publicadas allá, que debe cancelar.
   - Debe pedir también con los **Destacado Black** libres (21 de 28) y con los **Asciende** que falten (19 de 56). Finca Raíz renueva el
     29 y lo que no se use se pierde.
-- [ ] **Últimas 10 etiquetas de Finca Raíz**: enviadas el 22-dic a la 1:00 p. m. Si el portal no las muestra en 6 horas quedan en `review` y
-  se miran en la oficina virtual.
 - [ ] **WhatsApp del agente**: confirmar que Meta aprobó `scm_destacados_agente_funcionario_v1`. Sin eso solo llega el correo.
 
 ## 2. Esperando a los portales
