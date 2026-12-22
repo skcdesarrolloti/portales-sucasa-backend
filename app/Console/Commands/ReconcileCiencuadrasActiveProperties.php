@@ -11,8 +11,6 @@ use Illuminate\Support\Str;
 
 class ReconcileCiencuadrasActiveProperties extends Command
 {
-    public const NOT_VISIBLE = 'Ciencuadras tiene este anuncio inactivo o eliminado: no se ve en la web. Revísalo en el portal antes de publicarlo de nuevo.';
-
     protected $signature = 'ciencuadras:reconcile-active
         {--grace=30 : Minutos de espera antes de considerar no confirmada una publicación}
         {--dry-run : Muestra los cambios sin guardarlos}';
@@ -32,11 +30,7 @@ class ReconcileCiencuadrasActiveProperties extends Command
             $this->error('No fue posible consultar los inmuebles activos de Ciencuadras.');
             return self::FAILURE;
         }
-        // El inventario incluye eliminados e inactivos. Con una lectura reciente se sabe cuáles se ven de verdad.
-        $visible = $activeProperties->visibleReferences();
-        $visibleReadAt = $activeProperties->visibleReadAt();
-        $listed = $portalCodes->map(fn (string $code) => $activeProperties->sourceCode($code))->flip();
-        $activeBySourceCode = ($visible ?? $portalCodes)
+        $activeBySourceCode = $portalCodes
             ->groupBy(fn (string $portalCode) => $activeProperties->sourceCode($portalCode))
             ->map(fn ($codes) => $codes->first(
                 fn (string $portalCode) => ! $activeProperties->isLegacyCode($portalCode)
@@ -83,24 +77,8 @@ class ReconcileCiencuadrasActiveProperties extends Command
             $recentlySent = $status->last_attempt_at
                 && $status->last_attempt_at->gte(now()->subMinutes($graceMinutes));
 
-            $wasHidden = $status->sync_status === 'error' && $status->last_error === self::NOT_VISIBLE;
-            if (in_array($status->sync_status, ['pending', 'syncing', 'error'], true) && ! ($wasHidden && $portalCode)) {
+            if (in_array($status->sync_status, ['pending', 'syncing', 'error'], true)) {
                 $summary['unchanged']++;
-                continue;
-            }
-
-            // Figura en el inventario, pero la lectura (posterior al último envío) dice que no se ve en la web.
-            if (! $portalCode && $visible !== null && $listed->has($code)) {
-                $readAfterSending = $visibleReadAt && (! $status->last_attempt_at || $status->last_attempt_at->lt($visibleReadAt));
-                if (! $isPublic || $status->sync_status !== 'synced' || ! $readAfterSending) {
-                    $summary['unchanged']++;
-                    continue;
-                }
-                $this->line("{$code}: {$status->sync_status} -> error (no visible)");
-                $summary['error']++;
-                if (! $dryRun) {
-                    $status->fill(['sync_status' => 'error', 'external_url' => null, 'last_error' => self::NOT_VISIBLE])->save();
-                }
                 continue;
             }
 

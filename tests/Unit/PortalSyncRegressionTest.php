@@ -68,36 +68,38 @@ class PortalSyncRegressionTest extends TestCase
         $this->assertSame('paused', CiencuadrasOperationState::resolve(null, null, ['withdrawal_confirmed' => true], 'I'));
     }
 
-    public function test_withdrawal_depends_on_every_variant_state_and_not_on_leaving_the_inventory(): void
+    public function test_withdrawal_is_confirmed_only_when_no_copy_stays_in_the_inventory(): void
     {
         config(['portals.ciencuadras.property_code_prefix' => '22130-']);
-        $inventory = [['propertyCode' => '22130-PPPP123']];
-        foreach (['Inactivo' => true, 'Eliminado' => true, 'Activo' => false] as $label => $confirmed) {
+        foreach (['22130-PPPP123' => false, '22130-P999' => true] as $listed => $confirmed) {
             $client = Mockery::mock(CiencuadrasClient::class);
-            $client->shouldReceive('consultAllProperties')->once()->andReturn(['ok' => true, 'data' => ['message' => $inventory]]);
-            $client->shouldReceive('consultProperty')->times(4)->andReturnUsing(fn ($code) => ['ok' => true, 'data' => ['message' => $code === '22130-PPPP123'
-                ? [['propertyCode' => $code, 'active' => $label, 'status' => $label === 'Activo' ? '0' : '8']] : 'El inmueble no existe']]);
+            $client->shouldReceive('consultAllProperties')->once()->andReturn(['ok' => true, 'data' => ['message' => [['propertyCode' => $listed]]]]);
+            // El portal da por inactivo el registro viejo aunque el anuncio nuevo siga publicado: no se le pregunta.
+            $client->shouldNotReceive('consultProperty');
             $result = (new CiencuadrasActiveProperties($client))->consultForWithdrawal('22130-P123', new PortalCredential());
-            $this->assertSame($confirmed, $result['result']['withdrawal_confirmed'], $label);
+            $this->assertSame($confirmed, $result['result']['withdrawal_confirmed'], $listed);
         }
     }
 
-    public function test_the_visible_variant_is_used_even_with_many_p_and_hidden_copies(): void
+    public function test_the_inventory_decides_what_is_published_and_returns_every_copy(): void
     {
         config(['portals.ciencuadras.property_code_prefix' => '22130-']);
         $client = Mockery::mock(CiencuadrasClient::class);
         $client->shouldReceive('consultAllProperties')->andReturn(['ok' => true, 'data' => ['message' => [
-            ['propertyCode' => '22130-P123'], ['propertyCode' => '22130-PPPPP123'], ['propertyCode' => '22130-P999'],
+            ['propertyCode' => '22130-PPPPP123'], ['propertyCode' => '22130-P123'],
         ]]]);
-        $client->shouldReceive('consultProperties')->andReturnUsing(fn ($codes) => collect($codes)->mapWithKeys(fn ($code) => [$code => ['ok' => true, 'data' => [
-            'message' => match ($code) {
-                '22130-PPPPP123' => [['propertyCode' => $code, 'active' => 'Activo', 'status' => '0']],
-                '22130-P123', '22130-P999' => [['propertyCode' => $code, 'active' => 'Eliminado', 'status' => '0']],
-                default => 'El inmueble no existe',
-            }]]])->all());
+        // Solo se consulta lo que no está en el inventario; un «Activo» fuera de él es un dato viejo.
+        $client->shouldReceive('consultProperties')->once()->with(['22130-999', '22130-P999', '22130-PP999'], Mockery::any())
+            ->andReturnUsing(fn ($codes) => collect($codes)->mapWithKeys(fn ($code) => [$code => ['ok' => true, 'data' => [
+                'message' => $code === '22130-P999' ? [['propertyCode' => $code, 'active' => 'Activo', 'status' => '0']] : 'El inmueble no existe',
+            ]]])->all());
         $states = (new CiencuadrasActiveProperties($client))->inspectSourceCodes(['123', '999'], new PortalCredential());
-        $this->assertSame(['active', '22130-PPPPP123'], [$states['123']['state'], $states['123']['portal_code']]);
-        $this->assertSame('inactive', $states['999']['state']);
+        $this->assertSame(['active', '22130-P123', ['22130-P123', '22130-PPPPP123']],
+            [$states['123']['state'], $states['123']['portal_code'], $states['123']['references']]);
+        $this->assertSame(['inactive', false], [$states['999']['state'], $states['999']['listed']]);
+        $this->assertTrue(CiencuadrasActiveProperties::withdrawalResult($states['999'])['withdrawal_confirmed']);
+        $this->assertFalse(CiencuadrasActiveProperties::withdrawalResult($states['123'])['withdrawal_confirmed']);
+        $this->assertFalse(CiencuadrasActiveProperties::withdrawalResult(null)['withdrawal_confirmed']);
     }
 
     public function test_an_unconfirmed_ciencuadras_withdrawal_is_retried_but_a_recent_one_is_not(): void
@@ -107,8 +109,9 @@ class PortalSyncRegressionTest extends TestCase
             new PropertySyncStatus(['sync_status' => 'pending', 'last_attempt_at' => now()->subHours($hours), 'last_response' => ['target_status' => $target]]));
         $this->assertSame(['pause', 'I'], $decision('Arrendado', 30, 'I'));
         $this->assertNull($decision('Arrendado', 1, 'I'));
-        $this->assertNull($decision('Publico', 30, 'I'));
-        $this->assertNull($decision('Publico', 30, 'A'));
+        $this->assertSame(['publish', 'A'], $decision('Publico', 30, 'I'), 'volvió a estar público');
+        $this->assertNull($decision('Publico', 5, 'A'));
+        $this->assertSame(['publish', 'A'], $decision('Publico', 30, 'A'), 'Ciencuadras ya olvidó esa solicitud');
     }
 
     public function test_empty_ciencuadras_answers_are_asked_again(): void
@@ -122,12 +125,19 @@ class PortalSyncRegressionTest extends TestCase
         $this->assertSame('Activo', $result['123']['data']['message'][0]['active']);
     }
 
+    public function test_a_rejected_ciencuadras_withdrawal_waits_an_hour_before_trying_again(): void
+    {
+        $decision = fn (int $minutes) => (new ReflectionMethod(AutoSyncCiencuadras::class, 'decision'))->invoke(new AutoSyncCiencuadras(),
+            (object) ['estado' => 'Arrendado'], new PropertySyncStatus(['sync_status' => 'error', 'last_attempt_at' => now()->subMinutes($minutes)]));
+        $this->assertNull($decision(10));
+        $this->assertSame(['pause', 'I'], $decision(70));
+    }
+
     public function test_withdrawal_does_not_treat_a_malformed_response_as_missing(): void
     {
         config(['portals.ciencuadras.property_code_prefix' => '22130-']);
         $client = Mockery::mock(CiencuadrasClient::class);
         $client->shouldReceive('consultAllProperties')->andReturn(['ok' => true, 'data' => ['message' => []]]);
-        $client->shouldReceive('consultProperty')->times(3)->andReturn(['ok' => true, 'data' => []]);
         $result = (new CiencuadrasActiveProperties($client))->consultForWithdrawal('123', new PortalCredential());
         $this->assertFalse($result['result']['withdrawal_confirmed']);
     }
@@ -165,7 +175,6 @@ class PortalSyncRegressionTest extends TestCase
     {
         config(['portals.ciencuadras.property_code_prefix' => '22130-']);
         $inventory = Mockery::mock(CiencuadrasActiveProperties::class)->makePartial();
-        $inventory->shouldReceive('visibleReferences')->andReturnNull();
         $inventory->shouldReceive('inventory')->once()->with(true)->andReturn(collect([
             ['propertyCode' => '22130-123'], ['propertyCode' => '22130-P123'],
             ['propertyCode' => '22130-PP123'], ['propertyCode' => '22130-PP123'],

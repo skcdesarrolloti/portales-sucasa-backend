@@ -87,7 +87,7 @@ class ReadPortalCatalogTest extends TestCase
     public function test_repeating_a_reading_does_not_duplicate_and_records_removals_and_returns(): void
     {
         $this->integration('ciencuadras');
-        $this->ciencuadras(['22130-1', '22130-PP2'], ['22130-1', '22130-PP2'], ['22130-1', '22130-PP2' => 'Eliminado'], ['22130-1', '22130-PP2']);
+        $this->ciencuadras(['22130-1', '22130-PP2'], ['22130-1', '22130-PP2'], ['22130-1'], ['22130-1', '22130-PP2']);
 
         $this->artisan('portals:read-catalog')->assertSuccessful();
         $this->artisan('portals:read-catalog')->assertSuccessful();
@@ -119,25 +119,22 @@ class ReadPortalCatalogTest extends TestCase
         $this->assertSame(['ok', 'error', 'error'], DB::table('portal_catalog_readings')->orderBy('id')->pluck('status')->all());
     }
 
-    public function test_ciencuadras_counts_only_visible_listings_and_keeps_the_ones_it_could_not_check(): void
+    public function test_ciencuadras_counts_the_whole_inventory_even_when_the_individual_state_disagrees(): void
     {
-        $integration = $this->integration('ciencuadras');
-        $many = array_map(fn ($i) => "22130-{$i}", range(100, 119));
-        $this->ciencuadras([...$many, '22130-1', '22130-P1' => 'Eliminado', '22130-P2' => 'Inactivo', '22130-3'],
-            [...$many, '22130-1', '22130-P1' => 'Eliminado', '22130-3' => 'SIN RESPUESTA']);
+        $this->integration('ciencuadras');
+        $this->ciencuadras(['22130-1', '22130-P2' => 'Eliminado', '22130-P3' => 'Inactivo', '22130-4' => 'SIN RESPUESTA'], ['22130-1']);
 
         $this->artisan('portals:read-catalog')->assertSuccessful();
-        $this->assertSame(22, DB::table('portal_catalog_listings')->where('active', 1)->count());
-        $service = app(\App\Services\Portals\CiencuadrasActiveProperties::class);
-        $this->assertCount(22, $service->visibleSourceCodes());
-        $this->assertNotContains('2', $service->visibleSourceCodes()->all());
+        $reading = DB::table('portal_catalog_readings')->latest('id')->first();
+        $this->assertSame(['ok', 'complete', 4], [$reading->status, $reading->coverage, (int) $reading->unique_references]);
+        $this->assertSame(400000000, (int) $this->listing('22130-1')->sale_price);
+        $this->assertNull($this->listing('22130-P2')->sale_price, 'ese dato es del registro viejo con el mismo código');
 
         $this->artisan('portals:read-catalog')->assertSuccessful();
-        $this->assertSame(1, (int) $this->listing('22130-3')->active);
-        $this->assertSame('partial', DB::table('portal_catalog_readings')->latest('id')->value('status'));
+        $this->assertSame(1, DB::table('portal_catalog_listings')->where('active', 1)->count());
     }
 
-    public function test_reconcile_stops_saying_published_when_the_listing_is_not_visible(): void
+    public function test_a_withdrawal_the_portal_accepts_but_does_not_apply_never_looks_withdrawn(): void
     {
         config(['database.connections.wordpress' => config('database.connections.sqlite')]);
         DB::purge('wordpress');
@@ -145,30 +142,32 @@ class ReadPortalCatalogTest extends TestCase
         Schema::create('wp_jet_cct_inmuebles', function (Blueprint $t) {
             $t->string('codigo'); $t->string('estado'); $t->string('cct_status')->default('publish');
         });
-        foreach (['1', '2', '3'] as $code) {
-            DB::table('wp_jet_cct_inmuebles')->insert(['codigo' => $code, 'estado' => 'Publico']);
-        }
+        DB::table('wp_jet_cct_inmuebles')->insert([['codigo' => '1', 'estado' => 'Arrendado'], ['codigo' => '2', 'estado' => 'Publico']]);
         $integration = $this->integration('ciencuadras');
-        $this->register($integration, '1', '22130-P1');
+        $this->register($integration, '1', '22130-P1', 'paused');
         $this->register($integration, '2', '22130-P2');
-        $this->register($integration, '3', '22130-P3');
-        $rows = ['22130-P1' => 'Eliminado', '22130-PP1', '22130-P2' => 'Eliminado', '22130-P3' => 'Eliminado'];
-        $this->ciencuadras($rows, $rows, ['22130-PP1', '22130-P2'], ['22130-PP1', '22130-P2']);
-        $this->travel(-2)->minutes();
-        $this->artisan('portals:read-catalog')->assertSuccessful();
-        $this->travelBack();
-        PropertySyncStatus::where('external_id', '22130-P3')->update(['last_attempt_at' => now()]);
-
-        $this->artisan('ciencuadras:reconcile-active')->assertSuccessful();
+        $still = ['22130-P1' => 'Inactivo', '22130-P2' => 'Eliminado'];
+        $this->ciencuadras($still, $still, $still, ['22130-P2' => 'Eliminado'], ['FALLO' => 1]);
         $state = fn (string $code) => PropertySyncStatus::whereHas('property', fn ($q) => $q->where('code', $code))->sole();
-        $this->assertSame(['synced', '22130-PP1'], [$state('1')->sync_status, $state('1')->external_id]);
-        $this->assertSame('error', $state('2')->sync_status);
-        $this->assertSame('synced', $state('3')->sync_status, 'enviado después de la lectura: todavía no se sabe');
 
-        $this->artisan('portals:read-catalog')->assertSuccessful();
+        // Figuraba retirado, pero sigue publicado; el que está público no se toca aunque su estado individual sea viejo.
         $this->artisan('ciencuadras:reconcile-active')->assertSuccessful();
-        $this->assertSame('synced', $state('2')->sync_status);
-        $this->assertNull($state('2')->last_error);
+        $this->assertSame(['synced', 'synced'], [$state('1')->sync_status, $state('2')->sync_status]);
+
+        // Con el retiro enviado, conciliar no lo devuelve a publicado: así se corta el ciclo.
+        $state('1')->update(['sync_status' => 'pending', 'last_attempt_at' => now()->subHours(2), 'last_response' => ['target_action' => 'pause', 'target_status' => 'I']]);
+        $this->artisan('ciencuadras:reconcile-active')->assertSuccessful();
+        $this->assertSame('pending', $state('1')->sync_status);
+
+        $this->artisan('ciencuadras:verify-pending')->assertSuccessful();
+        $this->assertSame('pending', $state('1')->sync_status);
+        $this->assertStringContainsString('sigue publicado: 22130-P1', $state('1')->last_error);
+
+        $this->artisan('ciencuadras:verify-pending')->assertSuccessful();
+        $this->assertSame(['paused', null], [$state('1')->sync_status, $state('1')->last_error]);
+
+        $this->artisan('ciencuadras:reconcile-active')->assertFailed();
+        $this->assertSame('synced', $state('2')->sync_status, 'sin inventario no se cambia nada');
     }
 
     public function test_proppit_uses_the_http_status_and_never_treats_a_server_error_as_a_removal(): void

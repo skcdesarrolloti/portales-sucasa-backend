@@ -87,14 +87,8 @@ class PortalCatalogStore
             }
 
             $missing = array_flip(array_map('mb_strtolower', $result['missing']));
-            // keep: el lector conoce todo el inventario y solo duda de esas referencias; lo demás que no vio ya no está.
-            $keep = isset($result['keep']) ? array_flip(array_map('mb_strtolower', $result['keep'])) : null;
             foreach ($existing as $key => $row) {
-                $gone = match (true) {
-                    $result['coverage'] === 'complete' => ! isset($seen[$key]),
-                    $keep !== null => ! isset($seen[$key]) && ! isset($keep[$key]),
-                    default => isset($missing[$key]),
-                };
+                $gone = $result['coverage'] === 'complete' ? ! isset($seen[$key]) : isset($missing[$key]);
                 if (! $row->active || ! $gone) {
                     continue;
                 }

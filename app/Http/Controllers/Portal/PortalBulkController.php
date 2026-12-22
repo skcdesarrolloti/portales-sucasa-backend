@@ -65,7 +65,7 @@ class PortalBulkController extends Controller
 
     protected function ciencuadrasCandidates(Request $request, string $action): JsonResponse
     {
-        $codes = $this->ciencuadrasProperties->visibleSourceCodes(
+        $codes = $this->ciencuadrasProperties->sourceCodes(
             $request->boolean('fresh', true)
         );
         abort_if($codes === null, 503, 'No fue posible consultar el inventario de Ciencuadras.');

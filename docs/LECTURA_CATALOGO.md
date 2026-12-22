@@ -34,9 +34,8 @@ Las tablas deben quedar en la misma base que lee Reportes (`DB_DATABASE`, donde 
 
 - **Repetir la lectura no duplica anuncios.** Se identifican por portal, ambiente y referencia.
 - **Si una lectura falla, se conserva la última válida.** También se descarta si trae menos de la mitad de los anuncios que había (con 20 o más).
-- **Ciencuadras:** `consult-all-properties` **no es una lista de activos**: también trae anuncios inactivos y eliminados. Por eso se consulta el estado de cada uno (`consult-property`). Comprobado con las fichas públicas el 21 de diciembre de 2026: `Activo` se ve, `Inactivo` muestra «ya no está disponible» y `Eliminado` no existe. Tarda unos minutos. Si no responde el 10 % o más, la lectura se descarta.
-- **Códigos de Ciencuadras:** al actualizar enviando un código con `P`, el portal le agrega otra (`P123` pasa a `PP123`, con el mismo ID interno). El anuncio es el mismo, no una copia. El límite del portal es de 20 caracteres.
-- Con una lectura reciente (36 horas), `ciencuadras:reconcile-active` deja de marcar como publicados los que no se ven y los pasa a error, sin volver a publicarlos.
+- **Ciencuadras:** `consult-all-properties` es la lista de anuncios publicados (manual v3.10, sección 3.7) y es lo único que decide qué se ve. `consult-property` **no sirve para eso**: si hay dos anuncios con el mismo código devuelve el viejo y lo da por inactivo o eliminado aunque el nuevo esté publicado. Comprobado el 21 de diciembre de 2026 con la búsqueda pública por código: 65 de 65 referencias del inventario se veían, 55 de ellas «inactivas» o «eliminadas» según `consult-property`. Solo se usa para agregar operación y precio.
+- **Códigos de Ciencuadras:** el portal puede cambiar el código de un anuncio agregándole una `P` (`P123` pasa a `PP123`). Un inmueble puede tener varias copias publicadas a la vez. El límite del portal es de 20 caracteres.
 - **Fincaraíz:** `GET /listing` no siempre trae todo lo que ocupa cupo. Si no cuadra con el cupo usado, la cobertura es `partial` y no se da ningún aviso por retirado.
 - **Proppit:** no ofrece un listado. Se consulta cada referencia registrada; solo un 404 o 410, o un estado inactivo, cuenta como retirado. Un error del servidor no.
 - **Mercado Libre:** todos los anuncios activos de la cuenta conectada, con su paquete.

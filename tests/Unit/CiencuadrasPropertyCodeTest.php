@@ -126,7 +126,7 @@ class CiencuadrasPropertyCodeTest extends TestCase
         $this->assertSame('P103222', $code);
     }
 
-    public function test_a_deleted_listing_that_is_still_in_the_inventory_is_not_treated_as_active(): void
+    public function test_update_uses_active_inventory_when_direct_consult_returns_deleted_history(): void
     {
         config(['portals.ciencuadras.property_code_prefix' => '22130-']);
 
@@ -145,7 +145,7 @@ class CiencuadrasPropertyCodeTest extends TestCase
             'A'
         );
 
-        $this->assertNull($code);
+        $this->assertSame('P103104', $code);
     }
 
     public function test_consult_code_from_payload_keeps_legacy_p_codes(): void

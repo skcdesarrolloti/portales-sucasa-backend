@@ -84,7 +84,11 @@ class VerifyPendingCiencuadras extends Command
             $statusResult = $idRequest
                 ? $client->consultStatus(['idRequest' => $idRequest], $credential)
                 : null;
-            $consult = $this->activeInventoryResult($portalStates->get($code), $targetStatus)
+            $portalState = $portalStates->get($code);
+            $isWithdrawal = in_array($targetStatus, ['I', 'D'], true);
+            $consult = $isWithdrawal
+                ? ['code' => $externalCode, 'result' => CiencuadrasActiveProperties::withdrawalResult($portalState)]
+                : $this->activeInventoryResult($portalState, $targetStatus)
                 ?? $this->consultPropertyWithFallback($client, $mapper, $externalCode, $credential, $targetStatus);
             $externalCode = $consult['code'];
             $propertyResult = $consult['result'];
@@ -99,6 +103,11 @@ class VerifyPendingCiencuadras extends Command
             $error = match ($syncStatus) {
                 'error' => $this->errorMessage($response),
                 'not_synced' => 'Ciencuadras terminó de procesar la solicitud, pero el inmueble no aparece activo. Requiere revisión manual; no se enviará otra publicación automáticamente.',
+                'pending' => $isWithdrawal && ($portalState['listed'] ?? null) === true
+                    && $status->last_attempt_at?->lte(now()->subHour())
+                    ? 'Ciencuadras aceptó el retiro, pero sigue publicado: '.implode(', ', $portalState['references'])
+                        .'. Desactívalo en la zona privada. Se reintenta cada 6 horas.'
+                    : null,
                 default => null,
             };
 

@@ -139,7 +139,10 @@ class AutoSyncCiencuadras extends Command
                     $summary['skipped']++;
                     continue;
                 }
-                if (($portalState['state'] ?? null) === 'active') {
+                if ($this->isPending($sync) && ($portalState['state'] ?? null) !== 'missing') {
+                    // El envío anterior quedó sin respuesta, pero el anuncio existe: se actualiza, no se crea otro.
+                    $action = 'update';
+                } elseif (($portalState['state'] ?? null) === 'active') {
                     $this->warn("{$code}: bloqueado; ya existe una publicación activa en Ciencuadras.");
                     $summary['skipped']++;
                     continue;
@@ -158,13 +161,15 @@ class AutoSyncCiencuadras extends Command
                 $mapped = $mapper->fromCode($code, $status);
                 $property = $mapped['property'];
 
+                $references = [];
                 if ($action !== 'publish') {
-                    // El portal cambia el código de los anuncios: se usa el que está visible ahora, no el guardado.
+                    // El portal cambia el código de los anuncios: se usa el que está publicado ahora, no el guardado.
                     $portalState = $activeProperties->inspectSourceCodes([$code], $credential)->get($code);
-                    $current = ($portalState['state'] ?? null) === 'active' ? $portalState['portal_code'] : $sync?->external_id;
-                    if ($current) {
-                        $prefix = preg_quote((string) config('portals.ciencuadras.property_code_prefix', '22130-'), '/');
-                        $mapped['payload']['propertyCode'] = preg_replace('/^'.$prefix.'/i', '', $current);
+                    $references = ($portalState['references'] ?? []) ?: array_values(array_filter([
+                        ($portalState['state'] ?? null) === 'inactive' ? $portalState['portal_code'] : $sync?->external_id,
+                    ]));
+                    if ($references) {
+                        $mapped['payload']['propertyCode'] = $this->payloadCode($references[0]);
                     }
                 }
 
@@ -185,6 +190,13 @@ class AutoSyncCiencuadras extends Command
                 $result = $action === 'publish'
                     ? $client->insertProperty($mapped['payload'], $credential)
                     : $client->updateProperty($mapped['payload'], $credential);
+                // Un inmueble puede tener varias copias publicadas: el retiro se pide para todas.
+                foreach ($action === 'pause' ? array_slice($references, 1) : [] as $reference) {
+                    if (! ($result['ok'] ?? false)) {
+                        break;
+                    }
+                    $result = $client->updateProperty(['propertyCode' => $this->payloadCode($reference)] + $mapped['payload'], $credential);
+                }
 
                 $idRequest = $result['ok'] ? $client->extractIdRequest($result['data'] ?? []) : null;
                 $statusResult = $idRequest
@@ -248,12 +260,18 @@ class AutoSyncCiencuadras extends Command
         $isPublic = $this->isPublicStatus($row->estado);
         $current = $sync?->sync_status;
 
-        if (in_array($current, ['pending', 'syncing'], true)) {
+        if ($this->isPending($sync)) {
             // Un retiro sin confirmar no puede quedar esperando para siempre con el anuncio visible.
             $stuckWithdrawal = ! $isPublic && data_get($sync->last_response, 'target_status') === 'I'
                 && $sync->last_attempt_at?->lte(now()->subHours(6));
 
-            return $stuckWithdrawal ? ['pause', 'I'] : null;
+            if ($stuckWithdrawal) {
+                return ['pause', 'I'];
+            }
+            // Ciencuadras olvida las solicitudes viejas: pasado un día sin respuesta se envía otra vez.
+            $lostRequest = $isPublic && $sync->last_attempt_at?->lte(now()->subDay());
+
+            return $lostRequest ? ['publish', 'A'] : null;
         }
 
         if ($isPublic) {
@@ -282,11 +300,24 @@ class AutoSyncCiencuadras extends Command
             return null;
         }
 
-        if (in_array($current, ['synced', 'error'], true)) {
+        // Un retiro rechazado se reintenta cada hora, no en cada corrida.
+        if ($current === 'synced' || ($current === 'error' && ! $sync->last_attempt_at?->gt(now()->subHour()))) {
             return ['pause', 'I'];
         }
 
         return null;
+    }
+
+    protected function isPending(?PropertySyncStatus $sync): bool
+    {
+        return in_array($sync?->sync_status, ['pending', 'syncing'], true);
+    }
+
+    protected function payloadCode(string $reference): string
+    {
+        $prefix = preg_quote((string) config('portals.ciencuadras.property_code_prefix', '22130-'), '/');
+
+        return preg_replace('/^'.$prefix.'/i', '', $reference) ?? $reference;
     }
 
     protected function isPublicStatus(?string $status): bool
