@@ -119,10 +119,61 @@ class PortalContracts
     {
         $rows = DB::table('portal_contracts')->whereNull('archived_at')->when($id, fn ($query) => $query->where('id', $id))->get();
         foreach ($rows as $row) {
-            DB::table('portal_contracts')->where('id', $row->id)->update(['usage' => json_encode($this->usage($row), JSON_UNESCAPED_UNICODE), 'usage_at' => now()]);
+            $usage = $this->usage($row);
+            DB::table('portal_contracts')->where('id', $row->id)->update(['usage' => json_encode($usage, JSON_UNESCAPED_UNICODE), 'usage_at' => now()]);
+            $this->remember($row, $usage);
         }
 
         return $rows->count();
+    }
+
+    /**
+     * Guarda la foto de hoy de cada producto. Cada hora se corrige la del día; las de los días anteriores no se tocan, así que un
+     * cambio en el contrato no reescribe lo que ya pasó. Fuera de la vigencia no se guarda nada.
+     */
+    protected function remember(stdClass $row, array $usage): void
+    {
+        $today = Carbon::now(self::TIMEZONE)->toDateString();
+        if (! Schema::hasTable('portal_quota_days') || ($row->starts_on && substr($row->starts_on, 0, 10) > $today) || ($row->ends_on && substr($row->ends_on, 0, 10) < $today)) {
+            return;
+        }
+        $kept = [];
+        foreach ($usage as $item) {
+            [$rejected, $pending] = $this->waiting($item['product'], $row->portal);
+            DB::table('portal_quota_days')->upsert([[
+                'day' => $today, 'contract_id' => $row->id, 'portal' => $row->portal, 'product' => $item['product'], 'label' => mb_substr($item['label'], 0, 120), 'cycle' => $item['cycle'],
+                'quantity' => $item['quantity'], 'used' => $item['used'], 'rejected' => $rejected, 'pending' => $pending, 'source' => $item['source'],
+                'as_of' => $item['as_of'] ? Carbon::parse($item['as_of'])->utc()->toDateTimeString() : null, 'created_at' => now(), 'updated_at' => now(),
+            ]], ['day', 'contract_id', 'product'], ['label', 'cycle', 'quantity', 'used', 'rejected', 'pending', 'source', 'as_of', 'updated_at']);
+            $kept[] = $item['product'];
+        }
+        // Un producto que se quitó hoy del contrato no deja su foto de hoy.
+        DB::table('portal_quota_days')->where(['day' => $today, 'contract_id' => $row->id])->whereNotIn('product', $kept)->delete();
+    }
+
+    /** @return array{0: ?int, 1: ?int} rechazados y en espera de un producto; null si no se registran */
+    private function waiting(string $product, string $portal): array
+    {
+        if ($product === 'avisos') {
+            if (! Schema::hasTable('property_sync_statuses') || ! Schema::hasTable('integrations')) {
+                return [null, null];
+            }
+            $counts = DB::table('property_sync_statuses as s')->join('integrations as i', 'i.id', '=', 's.integration_id')->where(['i.slug' => $portal, 's.environment' => 'production'])
+                ->whereIn('s.sync_status', ['error', 'pending', 'syncing'])->selectRaw('s.sync_status, COUNT(*) as total')->groupBy('s.sync_status')->pluck('total', 'sync_status');
+
+            return [(int) ($counts['error'] ?? 0), (int) ($counts['pending'] ?? 0) + (int) ($counts['syncing'] ?? 0)];
+        }
+        if (! isset(WordPressHighlightService::MARKETS[$product])) {
+            return [null, null];
+        }
+        $rejected = null;
+        // Solo Finca Raíz responde si acepta o rechaza un destacado.
+        if ($portal === 'fincaraiz' && Schema::hasTable('portal_highlight_orders')) {
+            $rejected = DB::table('portal_highlight_orders')->where(['market' => $product, 'status' => 'failed'])
+                ->where('updated_at', '>=', Carbon::now(self::TIMEZONE)->startOfDay()->utc()->toDateTimeString())->count();
+        }
+
+        return [$rejected, DB::connection('wordpress')->table('wp_skc_destacado_solicitudes')->where(['portal' => $product, 'estado' => 'pendiente'])->count()];
     }
 
     protected function present(stdClass $row): array

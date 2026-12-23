@@ -22,6 +22,10 @@ Si no se sabe, queda en blanco: nunca en cero. «Quedarían sin usar» proyecta 
 - **Todo el contrato:** una sola cantidad para toda la vigencia (Ciencuadras).
 - **A la vez:** el cupo vuelve al quitarlo (Proppit y los anuncios).
 
+## Un registro por día
+
+En el mismo cálculo se guarda la foto del día en `portal_quota_days`: contratados, usados, rechazados y en espera de cada producto. Cada hora se corrige la de hoy; las anteriores no cambian aunque se edite el contrato. Reportes la entrega en `reportes/portales/cupos` con `desde` y `hasta`. No se puede reconstruir hacia atrás: empieza el día en que se corre la migración.
+
 Quitar un contrato no lo borra: queda con `archived_at`.
 
-Instalar: `php artisan migrate --force --path=database/migrations/2026_12_22_000001_create_portal_contracts_table.php`
+Instalar: `php artisan migrate --force --path=database/migrations/2026_12_22_000001_create_portal_contracts_table.php` y `php artisan migrate --force --path=database/migrations/2026_12_22_000004_create_portal_quota_days_table.php`

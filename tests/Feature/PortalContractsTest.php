@@ -121,6 +121,29 @@ class PortalContractsTest extends TestCase
         $this->artisan('portals:contracts')->expectsOutputToContain('Contratos calculados: 0')->assertSuccessful();
     }
 
+    public function test_each_day_keeps_its_own_photo(): void
+    {
+        (require database_path('migrations/2026_12_22_000004_create_portal_quota_days_table.php'))->up();
+        $contracts = app(PortalContracts::class);
+        DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->insert([['codigo' => '1', 'estado' => 'Publico', 'proppit_promocionado' => 'Si'], ['codigo' => '2', 'estado' => 'Publico', 'proppit_promocionado' => 'No']]);
+        DB::connection('wordpress')->table('wp_skc_destacado_solicitudes')->insert(['codigo_inmueble' => '2', 'portal' => 'proppit_promocionados', 'estado' => 'pendiente']);
+        $row = $contracts->save($this->contract('proppit', [['product' => 'proppit_promocionados', 'quantity' => 200, 'cycle' => 'simultaneous'], ['product' => 'proppit_destacadas', 'quantity' => 800, 'cycle' => 'simultaneous']],
+            ['starts_on' => '2026-01-10', 'ends_on' => '2026-12-23']), 'Roy');
+        $contracts->refresh();
+        $photo = fn (string $day): array => DB::table('portal_quota_days')->whereDate('day', $day)->orderBy('product')->get()->map(fn ($r): array => [$r->product, $r->quantity, $r->used, $r->rejected, $r->pending])->all();
+        $this->assertSame([['proppit_destacadas', 800, null, null, null], ['proppit_promocionados', 200, 1, null, 1]], $photo('2026-12-22'), 'Una por producto, aunque se calcule cada hora; lo que no se sabe no es cero.');
+
+        Carbon::setTestNow(Carbon::parse('2026-12-23 23:30', 'America/Bogota'));
+        DB::connection('wordpress')->table('wp_jet_cct_inmuebles')->update(['proppit_promocionado' => 'Si']);
+        $contracts->save($this->contract('proppit', [['product' => 'proppit_promocionados', 'quantity' => 250, 'cycle' => 'simultaneous']], ['starts_on' => '2026-01-10', 'ends_on' => '2026-12-23']), 'Roy', $row['id']);
+        $this->assertSame([['proppit_promocionados', 250, 2, null, 1]], $photo('2026-12-23'));
+        $this->assertCount(2, $photo('2026-12-22'), 'Cambiar el contrato no reescribe los días anteriores.');
+
+        Carbon::setTestNow(Carbon::parse('2026-12-24 08:00', 'America/Bogota'));
+        $contracts->refresh();
+        $this->assertSame([], $photo('2026-12-24'), 'Vencido, ya no se cuenta.');
+    }
+
     public function test_a_product_must_belong_to_the_portal(): void
     {
         $this->expectException(ValidationException::class);

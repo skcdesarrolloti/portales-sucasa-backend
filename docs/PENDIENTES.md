@@ -43,12 +43,11 @@ Corte: 22 de diciembre de 2026. Al cerrar un punto, se borra de aquí y se expli
 
 ## 5. De la auditoría de portales y atribución (21-dic-2026)
 
-Hecho: cupos frente a contratos, lectura diaria de los portales, anuncios con su error, primer canal por búsqueda y resultados por portal.
+Hecho: cupos frente a contratos, historial diario de cupos, lectura diaria de los portales, anuncios con su error, primer canal por búsqueda, resultados por
+portal y oportunidades de propietarios (Reportes › Seguimiento de captación: nuevas, recaptaciones y lo que falta por conciliar).
 
 Falta:
 
-- [ ] **Oportunidades de propietarios** (sección 8): separar las 568 tareas por modalidad, ubicar las 125 sin captación y las 69 perdidas,
-  y distinguir captación nueva de recaptación.
 - [ ] **Exposición por anuncio y por día** (vistas, contactos y tiempo destacado): depende de lo que entreguen los portales.
 - [ ] **Prueba de cuatro semanas** con anuncios comparables, para saber si destacar trae más búsquedas. Hasta entonces no está demostrado que
   usar todos los cupos produzca las 744 tareas adicionales.
